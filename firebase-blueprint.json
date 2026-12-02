@@ -1,0 +1,538 @@
+{
+  "entities": {
+    "TestConnection": {
+      "title": "TestConnection",
+      "description": "Connectivity check document for Firestore startup verification.",
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" }
+      }
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Privilege marker confirming an administrator UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated platform user profile with role and optional driver linkage.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["ADMINISTRADOR", "OPERADOR", "CONSULTA", "MOTORISTA"] },
+        "driverId": { "type": "string", "maxLength": 128 },
+        "driverCode": { "type": "string", "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 700000 },
+        "active": { "type": "boolean" },
+        "blocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "Factory": {
+      "title": "Factory",
+      "description": "Registered industrial unit destination.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "uf": { "type": "string", "minLength": 2, "maxLength": 2 },
+        "status": { "type": "string", "enum": ["ATIVO", "INATIVO"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "uf", "status", "createdAt", "updatedAt"]
+    },
+    "Driver": {
+      "title": "Driver",
+      "description": "Registered fleet driver.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["ATIVO", "INATIVO"] },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "blocked": { "type": "boolean" },
+        "avatarUrl": { "type": "string", "maxLength": 700000 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "status", "createdAt", "updatedAt"]
+    },
+    "DriverTimeOff": {
+      "title": "DriverTimeOff",
+      "description": "Driver scheduled day-off (Folga) managed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "driverName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "driverUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["PROGRAMADA", "CONFIRMADA", "ALTERADA", "CANCELADA"] },
+        "reason": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "driverId",
+        "driverCode",
+        "driverName",
+        "date",
+        "status",
+        "createdBy",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Registered fleet vehicle.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "plate": { "type": "string", "minLength": 5, "maxLength": 16 },
+        "model": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["ATIVO", "INATIVO"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "plate", "status", "createdAt", "updatedAt"]
+    },
+    "Trip": {
+      "title": "Trip",
+      "description": "Operational trip record scheduled by admin and tracked by assigned driver.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "orderNumbers": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 80 }
+        },
+        "puxadaDate": { "type": "string", "maxLength": 30 },
+        "agendamentoDateTime": { "type": "string", "maxLength": 40 },
+        "agendamentoStartTime": { "type": "string", "maxLength": 10 },
+        "agendamentoEndTime": { "type": "string", "maxLength": 10 },
+        "agendamentoImageUrl": { "type": "string", "maxLength": 1000 },
+        "agendamentoStoragePath": { "type": "string", "maxLength": 500 },
+        "produtosImageUrl": { "type": "string", "maxLength": 1000 },
+        "produtosStoragePath": { "type": "string", "maxLength": 500 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "driverName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "factoryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "factoryCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "factoryName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "factoryUf": { "type": "string", "minLength": 2, "maxLength": 2 },
+        "vehicleId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vehiclePlate": { "type": "string", "minLength": 5, "maxLength": 16 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "PROGRAMADA",
+            "ASSUMIDA",
+            "AGUARDANDO_INICIO",
+            "EM_TRANSITO",
+            "EM_DESLOCAMENTO_FABRICA",
+            "AGUARDANDO_CARREGAMENTO",
+            "EM_CARREGAMENTO",
+            "DESCARREGANDO",
+            "EM_RETORNO_REVENDA",
+            "RETORNANDO",
+            "CONCLUIDA",
+            "COM_OCORRENCIA",
+            "REGISTRO_PENDENTE",
+            "CANCELADA"
+          ]
+        },
+        "scheduledDate": { "type": "string", "maxLength": 20 },
+        "scheduledTime": { "type": "string", "maxLength": 10 },
+        "assumedAt": { "type": "string", "maxLength": 40 },
+        "assumedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assumedByName": { "type": "string", "maxLength": 120 },
+        "overrideTimeOff": { "type": "boolean" },
+        "adjustmentRequestedAt": { "type": "string", "maxLength": 40 },
+        "adjustmentRequestReason": { "type": "string", "maxLength": 500 },
+        "departureDate": { "type": "string", "maxLength": 40 },
+        "arrivalDate": { "type": "string", "maxLength": 40 },
+        "waitStartDate": { "type": "string", "maxLength": 40 },
+        "unloadingStartDate": { "type": "string", "maxLength": 40 },
+        "unloadingEndDate": { "type": "string", "maxLength": 40 },
+        "factoryDepartureDate": { "type": "string", "maxLength": 40 },
+        "returnDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "startKm": { "type": "number" },
+        "startKmRecordedAt": { "type": "string", "maxLength": 40 },
+        "startKmRecordedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "startKmRecordedByName": { "type": "string", "maxLength": 120 },
+        "endKm": { "type": "number" },
+        "endKmRecordedAt": { "type": "string", "maxLength": 40 },
+        "endKmRecordedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "endKmRecordedByName": { "type": "string", "maxLength": 120 },
+        "kmDriven": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "dataOrigin": { "type": "string", "enum": ["TEMPO_REAL", "MANUAL", "IMPORTACAO"] },
+        "importBatchId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "tripNumber",
+        "ownerUid",
+        "driverId",
+        "driverCode",
+        "driverName",
+        "factoryId",
+        "factoryCode",
+        "factoryName",
+        "factoryUf",
+        "vehicleId",
+        "vehiclePlate",
+        "status",
+        "departureDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MileageRecord": {
+      "title": "MileageRecord",
+      "description": "Vehicle mileage record from driver, manual admin entry, or fleet report import with duplicate/divergence validation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverCode": { "type": "string", "maxLength": 40 },
+        "driverName": { "type": "string", "maxLength": 120 },
+        "driverUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vehicleId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vehiclePlate": { "type": "string", "minLength": 5, "maxLength": 16 },
+        "tripId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripNumber": { "type": "string", "maxLength": 80 },
+        "date": { "type": "string", "maxLength": 20 },
+        "startKm": { "type": "number" },
+        "endKm": { "type": "number" },
+        "kmDriven": { "type": "number" },
+        "originSource": { "type": "string", "enum": ["TEMPO_REAL", "MANUAL", "IMPORTACAO"] },
+        "validationStatus": { "type": "string", "enum": ["PENDENTE_CONFERENCIA", "VALIDADO", "DIVERGENTE", "DUPLICADO_IGNORADO"] },
+        "divergenceReason": { "type": "string", "maxLength": 500 },
+        "matchedRecordId": { "type": "string", "maxLength": 128 },
+        "validatedBy": { "type": "string", "maxLength": 128 },
+        "validatedByName": { "type": "string", "maxLength": 120 },
+        "validatedAt": { "type": "string", "maxLength": 40 },
+        "importBatchId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "vehicleId",
+        "vehiclePlate",
+        "date",
+        "startKm",
+        "endKm",
+        "kmDriven",
+        "originSource",
+        "validationStatus",
+        "createdBy",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MealRecord": {
+      "title": "MealRecord",
+      "description": "Driver or admin meal expense linked optionally to a trip with receipt photo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "driverName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "driverUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripNumber": { "type": "string", "maxLength": 80 },
+        "date": { "type": "string", "maxLength": 20 },
+        "mealType": { "type": "string", "enum": ["CAFE", "ALMOCO", "JANTAR", "LANCHE", "PERNOITE", "OUTROS"] },
+        "amount": { "type": "number" },
+        "location": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "receiptUrl": { "type": "string", "maxLength": 1000 },
+        "receiptStoragePath": { "type": "string", "maxLength": 500 },
+        "originSource": { "type": "string", "enum": ["TEMPO_REAL", "MANUAL", "IMPORTACAO"] },
+        "importBatchId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "driverId",
+        "driverCode",
+        "driverName",
+        "date",
+        "mealType",
+        "amount",
+        "originSource",
+        "createdBy",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GoalConfig": {
+      "title": "GoalConfig",
+      "description": "Period-specific operational performance goals by driver or factory.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["MOTORISTA", "FABRICA"] },
+        "targetEntityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetEntityCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "targetEntityName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "periodKey": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "targetTrips": { "type": "number" },
+        "targetKm": { "type": "number" },
+        "targetTmvHours": { "type": "number" },
+        "targetTmaHours": { "type": "number" },
+        "targetTmcHours": { "type": "number" },
+        "targetTmeHours": { "type": "number" },
+        "maxMealExpense": { "type": "number" },
+        "targetScheduleCompliancePct": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "scope",
+        "targetEntityId",
+        "targetEntityCode",
+        "targetEntityName",
+        "periodKey",
+        "createdBy",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ImportBatchLog": {
+      "title": "ImportBatchLog",
+      "description": "Audit log of spreadsheet/CSV import batches.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "importType": { "type": "string", "enum": ["TRIPS", "MOVEMENTS", "MILEAGE", "MEALS", "PRODUCTIVITY"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "totalRows": { "type": "number" },
+        "insertedCount": { "type": "number" },
+        "skippedDuplicateCount": { "type": "number" },
+        "updatedCount": { "type": "number" },
+        "errorCount": { "type": "number" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "warnings": { "type": "array", "items": { "type": "string", "maxLength": 300 } },
+        "importedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "importedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "importType",
+        "fileName",
+        "totalRows",
+        "insertedCount",
+        "skippedDuplicateCount",
+        "updatedCount",
+        "errorCount",
+        "summary",
+        "importedBy",
+        "importedByName",
+        "createdAt"
+      ]
+    },
+    "TripEvent": {
+      "title": "TripEvent",
+      "description": "Immutable sequential operational event recorded during a trip.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "step": {
+          "type": "string",
+          "enum": [
+            "SAIDA_REVENDA",
+            "CHEGADA_FABRICA",
+            "ENTRADA_CARREGAMENTO",
+            "SAIDA_CARREGAMENTO",
+            "CHEGADA_REVENDA"
+          ]
+        },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vehicleId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "factoryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resultingStatus": { "type": "string", "maxLength": 40 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "recordedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tripId", "step", "ownerUid", "driverId", "vehicleId", "factoryId", "resultingStatus", "recordedAt"]
+    },
+    "Occurrence": {
+      "title": "Occurrence",
+      "description": "Operational occurrence linked to a trip.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": {
+          "type": "string",
+          "enum": [
+            "ATRASO",
+            "PROBLEMA_MECANICO",
+            "FILA_FABRICA",
+            "PROBLEMA_CARREGAMENTO",
+            "PROBLEMA_ESTRADA",
+            "ACIDENTE",
+            "PROBLEMA_OPERACIONAL",
+            "PROBLEMA_DESCARGA",
+            "ALTERACAO_DESTINO",
+            "OUTROS"
+          ]
+        },
+        "description": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tripId", "ownerUid", "type", "description", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable operational audit entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 40 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "performedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "entityType", "entityId", "summary", "performedBy", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform configuration including KPI rules and operational flags.",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "baseCity": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyName", "baseCity", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/test/{testId}": {
+      "schema": { "$ref": "#/entities/TestConnection" },
+      "description": "Connection health check document."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Explicit administrator privilege markers."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Platform users and role assignments."
+    },
+    "/factories/{factoryId}": {
+      "schema": { "$ref": "#/entities/Factory" },
+      "description": "Industrial destination factories."
+    },
+    "/drivers/{driverId}": {
+      "schema": { "$ref": "#/entities/Driver" },
+      "description": "Registered fleet drivers."
+    },
+    "/timeOffs/{timeOffId}": {
+      "schema": { "$ref": "#/entities/DriverTimeOff" },
+      "description": "Driver scheduled days off (Folgas) managed by administrators."
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "Registered fleet vehicles."
+    },
+    "/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/Trip" },
+      "description": "Active, scheduled, and completed trips with real-time status and KPI timestamps."
+    },
+    "/trips/{tripId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/TripEvent" },
+      "description": "Ordered operational stage events belonging to a trip."
+    },
+    "/occurrences/{occurrenceId}": {
+      "schema": { "$ref": "#/entities/Occurrence" },
+      "description": "Operational occurrences reported by drivers or admins."
+    },
+    "/mileageLogs/{mileageId}": {
+      "schema": { "$ref": "#/entities/MileageRecord" },
+      "description": "Driver/manual and imported vehicle mileage records with reconciliation status."
+    },
+    "/mealExpenses/{mealId}": {
+      "schema": { "$ref": "#/entities/MealRecord" },
+      "description": "Driver and administrative meal expense records with optional receipt."
+    },
+    "/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/GoalConfig" },
+      "description": "Period-specific goals configured for drivers and factories."
+    },
+    "/importBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/ImportBatchLog" },
+      "description": "Historical log of spreadsheet/CSV import batches."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit trail."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Platform global operational and KPI settings."
+    }
+  }
+}

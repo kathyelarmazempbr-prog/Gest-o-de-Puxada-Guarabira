@@ -1,0 +1,785 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1: Global safety net (default-deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === GLOBAL PRIMITIVES ===
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedGoogleEmail() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Email spoofing defense: require email_verified == true for bootstrapped admin email check
+    function isBootstrappedAdmin() {
+      return isVerifiedGoogleEmail() && request.auth.token.email == 'kathyelarmazempbr@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isUserNotBlocked(data) {
+      return !('blocked' in data) || data.blocked == false;
+    }
+
+    function isActiveUser() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true &&
+        isUserNotBlocked(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
+    }
+
+    function isStaff() {
+      return isAdmin() || (
+        isActiveUser() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['ADMINISTRADOR', 'SUPERVISOR', 'OPERADOR', 'CONSULTA']
+      );
+    }
+
+    function isStaffWriter() {
+      return isAdmin() || (
+        isActiveUser() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['ADMINISTRADOR', 'SUPERVISOR', 'OPERADOR']
+      );
+    }
+
+    function isValidOptionalStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    // === VALIDATION BLUEPRINTS ===
+    function isValidAdminMarker(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'email', 'role', 'driverId', 'driverCode', 'avatarUrl', 'active', 'blocked', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.role in ['ADMINISTRADOR', 'SUPERVISOR', 'OPERADOR', 'CONSULTA', 'MOTORISTA'] &&
+        data.active is bool &&
+        (!('blocked' in data) || data.blocked is bool) &&
+        (!('driverId' in data) || isValidId(data.driverId)) &&
+        (!('driverCode' in data) || isValidOptionalStr(data.driverCode, 40)) &&
+        (!('avatarUrl' in data) || isValidOptionalStr(data.avatarUrl, 700000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFactory(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'uf', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'code', 'name', 'uf', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 30 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.uf is string && data.uf.size() == 2 &&
+        data.status in ['ATIVO', 'INATIVO'] &&
+        (!('notes' in data) || isValidOptionalStr(data.notes, 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDriver(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'code', 'name', 'status', 'uid', 'email', 'blocked', 'avatarUrl', 'notes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 30 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.status in ['ATIVO', 'INATIVO'] &&
+        (!('uid' in data) || isValidId(data.uid)) &&
+        (!('email' in data) || (data.email is string && data.email.size() >= 3 && data.email.size() <= 160)) &&
+        (!('blocked' in data) || data.blocked is bool) &&
+        (!('avatarUrl' in data) || isValidOptionalStr(data.avatarUrl, 700000)) &&
+        (!('notes' in data) || isValidOptionalStr(data.notes, 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDriverTimeOff(data) {
+      return data.keys().hasAll([
+          'id', 'driverId', 'driverCode', 'driverName', 'date', 'status',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'driverId', 'driverCode', 'driverName', 'driverUid',
+          'date', 'endDate', 'status', 'reason', 'notes',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.driverId) &&
+        data.driverCode is string && data.driverCode.size() >= 1 && data.driverCode.size() <= 40 &&
+        data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 120 &&
+        (!('driverUid' in data) || isValidId(data.driverUid)) &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        (!('endDate' in data) || isValidOptionalStr(data.endDate, 20)) &&
+        data.status in ['PROGRAMADA', 'CONFIRMADA', 'ALTERADA', 'CANCELADA'] &&
+        (!('reason' in data) || isValidOptionalStr(data.reason, 300)) &&
+        (!('notes' in data) || isValidOptionalStr(data.notes, 500)) &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(data) {
+      return data.keys().hasAll(['id', 'plate', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'plate', 'model', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.plate is string && data.plate.size() >= 5 && data.plate.size() <= 16 &&
+        data.status in ['ATIVO', 'INATIVO'] &&
+        (!('model' in data) || isValidOptionalStr(data.model, 80)) &&
+        (!('notes' in data) || isValidOptionalStr(data.notes, 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrip(data) {
+      return data.keys().hasAll([
+          'id', 'tripNumber', 'ownerUid', 'driverId', 'driverCode', 'driverName',
+          'factoryId', 'factoryCode', 'factoryName', 'factoryUf',
+          'vehicleId', 'vehiclePlate', 'status', 'departureDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tripNumber', 'orderNumbers', 'puxadaDate', 'agendamentoDateTime',
+          'agendamentoStartTime', 'agendamentoEndTime',
+          'agendamentoImageUrl', 'agendamentoStoragePath', 'produtosImageUrl', 'produtosStoragePath',
+          'ownerUid', 'driverUid', 'driverId', 'driverCode', 'driverName',
+          'factoryId', 'factoryCode', 'factoryName', 'factoryUf',
+          'vehicleId', 'vehiclePlate', 'status',
+          'scheduledDate', 'scheduledTime', 'assumedAt', 'assumedBy', 'assumedByName',
+          'overrideTimeOff', 'adjustmentRequestedAt', 'adjustmentRequestReason',
+          'departureDate', 'arrivalDate', 'waitStartDate', 'unloadingStartDate', 'unloadingEndDate',
+          'factoryDepartureDate', 'returnDate', 'endDate',
+          'startKm', 'startKmRecordedAt', 'startKmRecordedBy', 'startKmRecordedByName',
+          'endKm', 'endKmRecordedAt', 'endKmRecordedBy', 'endKmRecordedByName',
+          'kmDriven', 'notes', 'dataOrigin', 'importBatchId', 'correctionHistory',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.tripNumber is string && data.tripNumber.size() >= 1 && data.tripNumber.size() <= 80 &&
+        (!('orderNumbers' in data) || (data.orderNumbers is list && data.orderNumbers.size() <= 50)) &&
+        (!('puxadaDate' in data) || isValidOptionalStr(data.puxadaDate, 30)) &&
+        (!('agendamentoDateTime' in data) || isValidOptionalStr(data.agendamentoDateTime, 40)) &&
+        (!('agendamentoStartTime' in data) || isValidOptionalStr(data.agendamentoStartTime, 10)) &&
+        (!('agendamentoEndTime' in data) || isValidOptionalStr(data.agendamentoEndTime, 10)) &&
+        (!('agendamentoImageUrl' in data) || isValidOptionalStr(data.agendamentoImageUrl, 1000)) &&
+        (!('agendamentoStoragePath' in data) || isValidOptionalStr(data.agendamentoStoragePath, 500)) &&
+        (!('produtosImageUrl' in data) || isValidOptionalStr(data.produtosImageUrl, 1000)) &&
+        (!('produtosStoragePath' in data) || isValidOptionalStr(data.produtosStoragePath, 500)) &&
+        isValidId(data.ownerUid) &&
+        (!('driverUid' in data) || isValidId(data.driverUid)) &&
+        isValidId(data.driverId) &&
+        data.driverCode is string && data.driverCode.size() >= 1 && data.driverCode.size() <= 40 &&
+        data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 120 &&
+        isValidId(data.factoryId) &&
+        data.factoryCode is string && data.factoryCode.size() >= 1 && data.factoryCode.size() <= 40 &&
+        data.factoryName is string && data.factoryName.size() >= 1 && data.factoryName.size() <= 120 &&
+        data.factoryUf is string && data.factoryUf.size() == 2 &&
+        isValidId(data.vehicleId) &&
+        data.vehiclePlate is string && data.vehiclePlate.size() >= 5 && data.vehiclePlate.size() <= 16 &&
+        data.status in [
+          'PROGRAMADA', 'ASSUMIDA', 'AGUARDANDO_INICIO', 'EM_TRANSITO', 'EM_DESLOCAMENTO_FABRICA',
+          'AGUARDANDO_CARREGAMENTO', 'EM_CARREGAMENTO', 'DESCARREGANDO',
+          'EM_RETORNO_REVENDA', 'RETORNANDO', 'CONCLUIDA',
+          'COM_OCORRENCIA', 'REGISTRO_PENDENTE', 'CANCELADA'
+        ] &&
+        (!('scheduledDate' in data) || isValidOptionalStr(data.scheduledDate, 20)) &&
+        (!('scheduledTime' in data) || isValidOptionalStr(data.scheduledTime, 10)) &&
+        (!('assumedAt' in data) || isValidOptionalStr(data.assumedAt, 40)) &&
+        (!('assumedBy' in data) || isValidId(data.assumedBy)) &&
+        (!('assumedByName' in data) || isValidOptionalStr(data.assumedByName, 120)) &&
+        (!('overrideTimeOff' in data) || data.overrideTimeOff is bool) &&
+        (!('adjustmentRequestedAt' in data) || isValidOptionalStr(data.adjustmentRequestedAt, 40)) &&
+        (!('adjustmentRequestReason' in data) || isValidOptionalStr(data.adjustmentRequestReason, 500)) &&
+        data.departureDate is string && data.departureDate.size() <= 40 &&
+        (!('arrivalDate' in data) || isValidOptionalStr(data.arrivalDate, 40)) &&
+        (!('waitStartDate' in data) || isValidOptionalStr(data.waitStartDate, 40)) &&
+        (!('unloadingStartDate' in data) || isValidOptionalStr(data.unloadingStartDate, 40)) &&
+        (!('unloadingEndDate' in data) || isValidOptionalStr(data.unloadingEndDate, 40)) &&
+        (!('factoryDepartureDate' in data) || isValidOptionalStr(data.factoryDepartureDate, 40)) &&
+        (!('returnDate' in data) || isValidOptionalStr(data.returnDate, 40)) &&
+        (!('endDate' in data) || isValidOptionalStr(data.endDate, 40)) &&
+        (!('startKm' in data) || (data.startKm is number && data.startKm >= 0)) &&
+        (!('startKmRecordedAt' in data) || isValidOptionalStr(data.startKmRecordedAt, 40)) &&
+        (!('startKmRecordedBy' in data) || isValidId(data.startKmRecordedBy)) &&
+        (!('startKmRecordedByName' in data) || isValidOptionalStr(data.startKmRecordedByName, 120)) &&
+        (!('endKm' in data) || (data.endKm is number && data.endKm >= 0)) &&
+        (!('endKmRecordedAt' in data) || isValidOptionalStr(data.endKmRecordedAt, 40)) &&
+        (!('endKmRecordedBy' in data) || isValidId(data.endKmRecordedBy)) &&
+        (!('endKmRecordedByName' in data) || isValidOptionalStr(data.endKmRecordedByName, 120)) &&
+        (!('kmDriven' in data) || (data.kmDriven is number && data.kmDriven >= 0)) &&
+        (!('notes' in data) || isValidOptionalStr(data.notes, 1000)) &&
+        (!('dataOrigin' in data) || data.dataOrigin in ['TEMPO_REAL', 'MANUAL', 'IMPORTACAO']) &&
+        (!('importBatchId' in data) || isValidOptionalStr(data.importBatchId, 128)) &&
+        (!('correctionHistory' in data) || (data.correctionHistory is list && data.correctionHistory.size() <= 100)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMileageRecord(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'vehicleId', 'vehiclePlate', 'date', 'startKm', 'endKm', 'kmDriven',
+          'originSource', 'validationStatus', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'driverId', 'driverCode', 'driverName', 'driverUid',
+          'vehicleId', 'vehiclePlate', 'tripId', 'tripNumber', 'date',
+          'startKm', 'endKm', 'kmDriven', 'originSource', 'validationStatus',
+          'divergenceReason', 'matchedRecordId', 'validatedBy', 'validatedByName',
+          'validatedAt', 'importBatchId', 'notes',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        (!('driverId' in data) || isValidId(data.driverId)) &&
+        (!('driverCode' in data) || isValidOptionalStr(data.driverCode, 40)) &&
+        (!('driverName' in data) || isValidOptionalStr(data.driverName, 120)) &&
+        (!('driverUid' in data) || isValidId(data.driverUid)) &&
+        isValidId(data.vehicleId) &&
+        data.vehiclePlate is string && data.vehiclePlate.size() >= 5 && data.vehiclePlate.size() <= 16 &&
+        (!('tripId' in data) || isValidId(data.tripId)) &&
+        (!('tripNumber' in data) || isValidOptionalStr(data.tripNumber, 80)) &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.startKm is number && data.startKm >= 0 &&
+        data.endKm is number && data.endKm >= data.startKm &&
+        data.kmDriven is number && data.kmDriven >= 0 &&
+        data.originSource in ['TEMPO_REAL', 'MANUAL', 'IMPORTACAO'] &&
+        data.validationStatus in ['PENDENTE_CONFERENCIA', 'VALIDADO', 'DIVERGENTE', 'DUPLICADO_IGNORADO'] &&
+        (!('divergenceReason' in data) || isValidOptionalStr(data.divergenceReason, 500)) &&
+        (!('matchedRecordId' in data) || isValidOptionalStr(data.matchedRecordId, 128)) &&
+        (!('validatedBy' in data) || isValidOptionalStr(data.validatedBy, 128)) &&
+        (!('validatedByName' in data) || isValidOptionalStr(data.validatedByName, 120)) &&
+        (!('validatedAt' in data) || isValidOptionalStr(data.validatedAt, 40)) &&
+        (!('importBatchId' in data) || isValidOptionalStr(data.importBatchId, 128)) &&
+        (!('notes' in data) || isValidOptionalStr(data.notes, 500)) &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMealRecord(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'driverId', 'driverCode', 'driverName', 'date',
+          'mealType', 'amount', 'originSource', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'driverId', 'driverCode', 'driverName', 'driverUid',
+          'tripId', 'tripNumber', 'date', 'mealType', 'amount', 'location',
+          'notes', 'receiptUrl', 'receiptStoragePath', 'originSource', 'importBatchId',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.driverId) &&
+        data.driverCode is string && data.driverCode.size() >= 1 && data.driverCode.size() <= 40 &&
+        data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 120 &&
+        (!('driverUid' in data) || isValidId(data.driverUid)) &&
+        (!('tripId' in data) || isValidId(data.tripId)) &&
+        (!('tripNumber' in data) || isValidOptionalStr(data.tripNumber, 80)) &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.mealType in ['CAFE', 'ALMOCO', 'JANTAR', 'LANCHE', 'PERNOITE', 'OUTROS'] &&
+        data.amount is number && data.amount >= 0 && data.amount <= 100000 &&
+        (!('location' in data) || isValidOptionalStr(data.location, 160)) &&
+        (!('notes' in data) || isValidOptionalStr(data.notes, 500)) &&
+        (!('receiptUrl' in data) || isValidOptionalStr(data.receiptUrl, 1000)) &&
+        (!('receiptStoragePath' in data) || isValidOptionalStr(data.receiptStoragePath, 500)) &&
+        data.originSource in ['TEMPO_REAL', 'MANUAL', 'IMPORTACAO'] &&
+        (!('importBatchId' in data) || isValidOptionalStr(data.importBatchId, 128)) &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGoalConfig(data) {
+      return data.keys().hasAll([
+          'id', 'scope', 'targetEntityId', 'targetEntityCode', 'targetEntityName',
+          'periodKey', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'scope', 'targetEntityId', 'targetEntityCode', 'targetEntityName',
+          'periodKey', 'targetTrips', 'targetKm', 'targetTmvHours', 'targetTmaHours',
+          'targetTmcHours', 'targetTmeHours', 'maxMealExpense', 'targetScheduleCompliancePct',
+          'notes', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.scope in ['MOTORISTA', 'FABRICA'] &&
+        data.targetEntityId is string && data.targetEntityId.size() >= 1 && data.targetEntityId.size() <= 128 &&
+        data.targetEntityCode is string && data.targetEntityCode.size() >= 1 && data.targetEntityCode.size() <= 40 &&
+        data.targetEntityName is string && data.targetEntityName.size() >= 1 && data.targetEntityName.size() <= 120 &&
+        data.periodKey is string && data.periodKey.size() >= 4 && data.periodKey.size() <= 20 &&
+        (!('targetTrips' in data) || (data.targetTrips is number && data.targetTrips >= 0)) &&
+        (!('targetKm' in data) || (data.targetKm is number && data.targetKm >= 0)) &&
+        (!('targetTmvHours' in data) || (data.targetTmvHours is number && data.targetTmvHours >= 0)) &&
+        (!('targetTmaHours' in data) || (data.targetTmaHours is number && data.targetTmaHours >= 0)) &&
+        (!('targetTmcHours' in data) || (data.targetTmcHours is number && data.targetTmcHours >= 0)) &&
+        (!('targetTmeHours' in data) || (data.targetTmeHours is number && data.targetTmeHours >= 0)) &&
+        (!('maxMealExpense' in data) || (data.maxMealExpense is number && data.maxMealExpense >= 0)) &&
+        (!('targetScheduleCompliancePct' in data) || (data.targetScheduleCompliancePct is number && data.targetScheduleCompliancePct >= 0 && data.targetScheduleCompliancePct <= 100)) &&
+        (!('notes' in data) || isValidOptionalStr(data.notes, 500)) &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidImportBatch(data) {
+      return data.keys().hasAll([
+          'id', 'importType', 'fileName', 'totalRows', 'insertedCount',
+          'skippedDuplicateCount', 'updatedCount', 'errorCount', 'summary',
+          'importedBy', 'importedByName', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'importType', 'fileName', 'totalRows', 'insertedCount',
+          'skippedDuplicateCount', 'updatedCount', 'errorCount', 'summary', 'warnings',
+          'importedBy', 'importedByName', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.importType in ['TRIPS', 'MOVEMENTS', 'MILEAGE', 'MEALS', 'PRODUCTIVITY'] &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 255 &&
+        data.totalRows is number && data.totalRows >= 0 &&
+        data.insertedCount is number && data.insertedCount >= 0 &&
+        data.skippedDuplicateCount is number && data.skippedDuplicateCount >= 0 &&
+        data.updatedCount is number && data.updatedCount >= 0 &&
+        data.errorCount is number && data.errorCount >= 0 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600 &&
+        (!('warnings' in data) || (data.warnings is list && data.warnings.size() <= 200)) &&
+        isValidId(data.importedBy) &&
+        data.importedByName is string && data.importedByName.size() >= 1 && data.importedByName.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTripEvent(data) {
+      return data.keys().hasAll([
+          'id', 'tripId', 'step', 'ownerUid', 'driverId', 'vehicleId', 'factoryId', 'resultingStatus', 'recordedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tripId', 'step', 'ownerUid', 'driverId', 'vehicleId', 'factoryId',
+          'resultingStatus', 'lat', 'lng', 'notes', 'recordedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.tripId) &&
+        data.step in ['SAIDA_REVENDA', 'CHEGADA_FABRICA', 'ENTRADA_CARREGAMENTO', 'SAIDA_CARREGAMENTO', 'CHEGADA_REVENDA'] &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.driverId) &&
+        isValidId(data.vehicleId) &&
+        isValidId(data.factoryId) &&
+        data.resultingStatus is string && data.resultingStatus.size() <= 40 &&
+        (!('lat' in data) || data.lat is number) &&
+        (!('lng' in data) || data.lng is number) &&
+        (!('notes' in data) || isValidOptionalStr(data.notes, 500)) &&
+        data.recordedAt is timestamp;
+    }
+
+    function isValidOccurrence(data) {
+      return data.keys().hasAll(['id', 'tripId', 'ownerUid', 'type', 'description', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'tripId', 'ownerUid', 'type', 'description', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.tripId) &&
+        isValidId(data.ownerUid) &&
+        data.type in [
+          'ATRASO', 'PROBLEMA_MECANICO', 'FILA_FABRICA', 'PROBLEMA_CARREGAMENTO',
+          'PROBLEMA_ESTRADA', 'ACIDENTE', 'PROBLEMA_OPERACIONAL', 'PROBLEMA_DESCARGA',
+          'ALTERACAO_DESTINO', 'OUTROS'
+        ] &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'action', 'entityType', 'entityId', 'summary', 'performedBy', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'action', 'entityType', 'entityId', 'summary', 'performedBy', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 40 &&
+        data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600 &&
+        isValidId(data.performedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['companyName', 'baseCity', 'updatedAt']) &&
+        data.keys().hasOnly(['companyName', 'baseCity', 'updatedAt']) &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
+        data.baseCity is string && data.baseCity.size() >= 1 && data.baseCity.size() <= 80 &&
+        data.updatedAt is timestamp;
+    }
+
+    // === COLLECTION RULES ===
+    match /test/{testId} {
+      allow get: if testId == 'connection';
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create, update: if isValidId(userId) && isAdmin() && isValidAdminMarker(incoming()) &&
+        incoming().uid == userId && incoming().createdAt == request.time;
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId) && isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isOwner(userId) &&
+            incoming().role == 'MOTORISTA' &&
+            incoming().active == true &&
+            isUserNotBlocked(incoming()))
+        );
+      allow update: if isValidId(userId) && isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isOwner(userId) &&
+            isUserNotBlocked(existing()) &&
+            incoming().role == existing().role &&
+            incoming().active == existing().active &&
+            isUserNotBlocked(incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarUrl', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /factories/{factoryId} {
+      allow get: if isValidId(factoryId) && isSignedIn() && (isStaff() || isActiveUser());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.status in ['ATIVO', 'INATIVO']);
+      allow create: if isValidId(factoryId) && isAdmin() && isValidFactory(incoming()) &&
+        incoming().id == factoryId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(factoryId) && isAdmin() && isValidFactory(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'uf', 'status', 'notes', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /drivers/{driverId} {
+      // Strictly isolate driver PII: staff sees all drivers; individual driver only accesses own driver record
+      allow get: if isValidId(driverId) && isSignedIn() && (
+        isStaff() ||
+        (isActiveUser() && (
+          existing().uid == request.auth.uid ||
+          ('driverId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.driverId == driverId)
+        ))
+      );
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(driverId) && isValidDriver(incoming()) &&
+        incoming().id == driverId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isSignedIn() &&
+            incoming().uid == request.auth.uid &&
+            incoming().status == 'ATIVO' &&
+            (!('blocked' in incoming()) || incoming().blocked == false))
+        );
+      allow update: if isValidId(driverId) && isAdmin() && isValidDriver(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'status', 'uid', 'email', 'blocked', 'avatarUrl', 'notes', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /timeOffs/{timeOffId} {
+      allow get: if isValidId(timeOffId) && isSignedIn() && (
+        isStaff() ||
+        (isActiveUser() && (
+          existing().driverUid == request.auth.uid ||
+          ('driverId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.driverId == existing().driverId)
+        ))
+      );
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.driverUid == request.auth.uid);
+      allow create: if isValidId(timeOffId) && isAdmin() && isValidDriverTimeOff(incoming()) &&
+        incoming().id == timeOffId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/drivers/$(incoming().driverId));
+      allow update: if isValidId(timeOffId) && isAdmin() && isValidDriverTimeOff(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(timeOffId) && isAdmin();
+    }
+
+    match /vehicles/{vehicleId} {
+      allow get: if isValidId(vehicleId) && isSignedIn() && (isStaff() || isActiveUser());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.status in ['ATIVO', 'INATIVO']);
+      allow create: if isValidId(vehicleId) && isAdmin() && isValidVehicle(incoming()) &&
+        incoming().id == vehicleId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(vehicleId) && isAdmin() && isValidVehicle(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['plate', 'model', 'status', 'notes', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /trips/{tripId} {
+      allow get: if isValidId(tripId) && isSignedIn() && (
+        isStaff() ||
+        (isActiveUser() && (
+          existing().ownerUid == request.auth.uid ||
+          existing().driverUid == request.auth.uid ||
+          ('driverId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.driverId == existing().driverId)
+        ))
+      );
+      // Pillar 8: list never calls get() or exists()
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && (resource.data.ownerUid == request.auth.uid || resource.data.driverUid == request.auth.uid)
+      );
+      // Only administrators/operators schedule or create trips; drivers NEVER create trips.
+      allow create: if isValidId(tripId) && isSignedIn() && isStaffWriter() && isValidTrip(incoming()) &&
+        incoming().id == tripId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/drivers/$(incoming().driverId)) &&
+        exists(/databases/$(database)/documents/factories/$(incoming().factoryId)) &&
+        exists(/databases/$(database)/documents/vehicles/$(incoming().vehicleId));
+
+      allow update: if isValidId(tripId) && isSignedIn() && isValidTrip(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isStaffWriter() || (
+            isActiveUser() &&
+            existing().status != 'CONCLUIDA' &&
+            existing().status != 'CANCELADA' &&
+            (existing().driverUid == request.auth.uid || existing().ownerUid == request.auth.uid) &&
+            incoming().driverId == existing().driverId &&
+            incoming().factoryId == existing().factoryId &&
+            incoming().vehicleId == existing().vehicleId &&
+            (
+              // Driver assumes/starts scheduled trip (requires initial odometer startKm)
+              ((existing().status == 'PROGRAMADA' || existing().status == 'AGUARDANDO_INICIO') &&
+                incoming().status == 'ASSUMIDA' &&
+                ('startKm' in incoming()) &&
+                incoming().startKm is number && incoming().startKm >= 0 &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'assumedAt', 'assumedBy', 'assumedByName',
+                  'startKm', 'startKmRecordedAt', 'startKmRecordedBy', 'startKmRecordedByName',
+                  'updatedAt'
+                ])) ||
+              // Driver requests schedule adjustment
+              ((existing().status == 'PROGRAMADA' || existing().status == 'ASSUMIDA') &&
+                incoming().status == existing().status &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['adjustmentRequestedAt', 'adjustmentRequestReason', 'updatedAt'])) ||
+              // Step 1: Saida da revenda (starts active travel from ASSUMIDA)
+              ((existing().status == 'ASSUMIDA' || existing().status == 'AGUARDANDO_INICIO') &&
+                incoming().status == 'EM_DESLOCAMENTO_FABRICA' &&
+                ('startKm' in incoming()) &&
+                incoming().startKm is number && incoming().startKm >= 0 &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'departureDate',
+                  'startKm', 'startKmRecordedAt', 'startKmRecordedBy', 'startKmRecordedByName',
+                  'updatedAt'
+                ])) ||
+              // Step 2: Chegada a fabrica
+              (existing().status == 'EM_DESLOCAMENTO_FABRICA' &&
+                incoming().status == 'AGUARDANDO_CARREGAMENTO' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'arrivalDate', 'waitStartDate', 'updatedAt'])) ||
+              // Step 3: Entrada no carregamento
+              (existing().status == 'AGUARDANDO_CARREGAMENTO' &&
+                incoming().status == 'EM_CARREGAMENTO' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'unloadingStartDate', 'updatedAt'])) ||
+              // Step 4: Saida do carregamento
+              (existing().status == 'EM_CARREGAMENTO' &&
+                incoming().status == 'EM_RETORNO_REVENDA' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'unloadingEndDate', 'factoryDepartureDate', 'updatedAt'])) ||
+              // Step 5: Chegada a revenda (Conclusao - requires endKm >= startKm)
+              (existing().status == 'EM_RETORNO_REVENDA' &&
+                incoming().status == 'CONCLUIDA' &&
+                ('endKm' in incoming()) &&
+                incoming().endKm is number && incoming().endKm >= 0 &&
+                (!('startKm' in existing()) || incoming().endKm >= existing().startKm) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'returnDate', 'endDate', 'endKm',
+                  'endKmRecordedAt', 'endKmRecordedBy', 'endKmRecordedByName',
+                  'kmDriven', 'notes', 'updatedAt'
+                ]))
+            )
+          )
+        );
+      allow delete: if isValidId(tripId) && isAdmin();
+
+      match /events/{eventId} {
+        allow get: if isValidId(tripId) && isValidId(eventId) && isSignedIn() && (
+          isStaff() ||
+          (isActiveUser() && (
+            get(/databases/$(database)/documents/trips/$(tripId)).data.ownerUid == request.auth.uid ||
+            get(/databases/$(database)/documents/trips/$(tripId)).data.driverUid == request.auth.uid
+          ))
+        );
+        allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+        allow create: if isValidId(tripId) && isValidId(eventId) && isSignedIn() &&
+          isValidTripEvent(incoming()) &&
+          incoming().id == eventId &&
+          incoming().tripId == tripId &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().recordedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/trips/$(tripId)) &&
+          (isAdmin() ||
+            (isActiveUser() && (
+              get(/databases/$(database)/documents/trips/$(tripId)).data.ownerUid == request.auth.uid ||
+              get(/databases/$(database)/documents/trips/$(tripId)).data.driverUid == request.auth.uid
+            )));
+        allow update, delete: if false;
+      }
+    }
+
+    match /occurrences/{occurrenceId} {
+      allow get: if isValidId(occurrenceId) && isSignedIn() && (
+        isStaff() || (isActiveUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(occurrenceId) && (isAdmin() || isActiveUser()) && isValidOccurrence(incoming()) &&
+        incoming().id == occurrenceId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/trips/$(incoming().tripId));
+      allow update: if false;
+      allow delete: if isValidId(occurrenceId) && isAdmin();
+    }
+
+    match /mileageLogs/{mileageId} {
+      allow get: if isValidId(mileageId) && isSignedIn() && (
+        isStaff() ||
+        (isActiveUser() && (existing().ownerUid == request.auth.uid || existing().driverUid == request.auth.uid))
+      );
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && (resource.data.ownerUid == request.auth.uid || resource.data.driverUid == request.auth.uid)
+      );
+      allow create: if isValidId(mileageId) && isSignedIn() && (isStaffWriter() || isActiveUser()) &&
+        isValidMileageRecord(incoming()) &&
+        incoming().id == mileageId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/vehicles/$(incoming().vehicleId));
+      allow update: if isValidId(mileageId) && isSignedIn() && isValidMileageRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isStaffWriter();
+      allow delete: if isValidId(mileageId) && isAdmin();
+    }
+
+    match /mealExpenses/{mealId} {
+      allow get: if isValidId(mealId) && isSignedIn() && (
+        isStaff() ||
+        (isActiveUser() && (existing().ownerUid == request.auth.uid || existing().driverUid == request.auth.uid))
+      );
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && (resource.data.ownerUid == request.auth.uid || resource.data.driverUid == request.auth.uid)
+      );
+      allow create: if isValidId(mealId) && isSignedIn() && (isStaffWriter() || isActiveUser()) &&
+        isValidMealRecord(incoming()) &&
+        incoming().id == mealId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/drivers/$(incoming().driverId));
+      allow update: if isValidId(mealId) && isSignedIn() && isValidMealRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isStaffWriter() ||
+          (isActiveUser() && existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'mealType', 'location', 'notes', 'receiptUrl', 'receiptStoragePath', 'updatedAt']))
+        );
+      allow delete: if isValidId(mealId) && isAdmin();
+    }
+
+    match /goals/{goalId} {
+      allow get: if isValidId(goalId) && isSignedIn() && (isStaff() || isActiveUser());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.scope in ['MOTORISTA', 'FABRICA']);
+      allow create: if isValidId(goalId) && isAdmin() && isValidGoalConfig(incoming()) &&
+        incoming().id == goalId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(goalId) && isAdmin() && isValidGoalConfig(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(goalId) && isAdmin();
+    }
+
+    match /importBatches/{batchId} {
+      allow get: if isValidId(batchId) && isStaff();
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.importedBy == request.auth.uid);
+      allow create: if isValidId(batchId) && isStaffWriter() && isValidImportBatch(incoming()) &&
+        incoming().id == batchId &&
+        incoming().importedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(logId) && isSignedIn() && isValidAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().performedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (isStaff() || isActiveUser());
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && isAdmin() && isValidSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}
