@@ -31,7 +31,7 @@ import { AuthScreen } from './components/AuthScreen.tsx';
 import { BrandLogo } from './components/BrandLogo.tsx';
 import { PeriodFilterBar } from './components/PeriodFilterBar.tsx';
 import { TripModal } from './components/TripModal.tsx';
-import { auth, signOutFirebase, testConnection } from './lib/firebase.ts';
+import { testConnection } from './lib/firebase.ts';
 import { resolveStandaloneFirebaseSession, setStandaloneActiveUser } from './services/firebaseClientAdapter.ts';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { DriverMobileApp } from './pages/DriverMobileApp.tsx';
@@ -143,16 +143,13 @@ export default function App() {
         setStandaloneFirebase(Boolean(status.standaloneFirebase));
         if (status.standaloneFirebase) {
           try {
-            await auth.authStateReady();
-            if (auth.currentUser && active) {
-              const session = await resolveStandaloneFirebaseSession();
-              if (active) {
-                setAuthToken(session.token);
-                setUser(session.user);
-              }
+            const session = await resolveStandaloneFirebaseSession();
+            if (active && session?.user) {
+              setAuthToken(session.token);
+              setUser(session.user);
             }
           } catch {
-            // Keep user on AuthScreen if session is not authorized
+            // Keep user on AuthScreen if no session is stored
           }
         }
         if (active) setAuthReady(true);
@@ -214,7 +211,6 @@ export default function App() {
     setData(null);
     setWsConnected(false);
     setBootstrapped(true);
-    signOutFirebase().catch(() => undefined);
   }
 
   function handleMenuClick(id: MenuItem['id']) {
@@ -242,7 +238,6 @@ export default function App() {
       <AuthScreen
         bootstrapped={bootstrapped}
         envPasscodeConfigured={envPasscodeConfigured}
-        standaloneFirebase={standaloneFirebase}
         onAuthenticated={(authenticatedUser) => {
           setUser(authenticatedUser);
           setBootstrapped(true);

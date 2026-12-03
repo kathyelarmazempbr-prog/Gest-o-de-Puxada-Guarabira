@@ -3,13 +3,10 @@ import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   getAuth,
-  GoogleAuthProvider,
   inMemoryPersistence,
   onAuthStateChanged,
-  sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
   updateProfile,
 } from 'firebase/auth';
@@ -27,10 +24,11 @@ import type { EntityStatus } from '../types.ts';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const firestoreDbId = firebaseConfig.firestoreDatabaseId || '(default)';
+export const firestoreDbId =
+  firebaseConfig.firestoreDatabaseId ||
+  'ai-studio-puxadapaubrasilg-502b1248-dba7-4e84-89d7-335fe88548f6';
 export const db = getFirestore(app, firestoreDbId);
 export const storage = getStorage(app, firebaseConfig.storageBucket);
-export const googleProvider = new GoogleAuthProvider();
 
 // Ensure persistent session across reloads and browser restarts
 const persistenceReady = setPersistence(auth, browserLocalPersistence).catch((err) => {
@@ -115,38 +113,38 @@ export function mapFirebaseAuthError(error: unknown): MappedFirebaseAuthError {
         code,
         isProviderDisabled: true,
         message:
-          'O login por E-mail/Matrícula e senha está desativado no Firebase deste projeto. Use "Entrar com Google" acima ou ative o provedor "E-mail/senha" no Console do Firebase (Authentication > Sign-in method).',
+          'O acesso por Matrícula e Senha exige que o provedor "E-mail/senha" esteja ativado no Console do Firebase (Authentication > Sign-in method > E-mail/senha).',
       };
     case 'auth/email-already-in-use':
       return {
         code,
         isProviderDisabled: false,
-        message: 'Este e-mail já está cadastrado no Firebase Authentication.',
+        message: 'Esta matrícula já está cadastrada no sistema.',
       };
     case 'auth/invalid-email':
       return {
         code,
         isProviderDisabled: false,
-        message: 'O endereço de e-mail informado é inválido.',
+        message: 'A matrícula informada é inválida. Use apenas letras, números, ponto, hífen ou underline.',
       };
     case 'auth/weak-password':
       return {
         code,
         isProviderDisabled: false,
-        message: 'A senha deve possuir no mínimo 6 caracteres no Firebase Authentication.',
+        message: 'A senha deve possuir no mínimo 6 caracteres.',
       };
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
       return {
         code,
         isProviderDisabled: false,
-        message: 'E-mail ou senha incorretos.',
+        message: 'Matrícula ou senha incorretas.',
       };
     case 'auth/user-not-found':
       return {
         code,
         isProviderDisabled: false,
-        message: 'Nenhuma conta foi encontrada para este e-mail.',
+        message: 'Nenhuma conta foi encontrada para esta matrícula.',
       };
     case 'auth/user-disabled':
       return {
@@ -166,18 +164,6 @@ export function mapFirebaseAuthError(error: unknown): MappedFirebaseAuthError {
         isProviderDisabled: false,
         message: 'Falha de comunicação com o Firebase. Verifique sua conexão com a internet.',
       };
-    case 'auth/popup-closed-by-user':
-      return {
-        code,
-        isProviderDisabled: false,
-        message: 'O login com Google foi cancelado antes da conclusão.',
-      };
-    case 'auth/popup-blocked':
-      return {
-        code,
-        isProviderDisabled: false,
-        message: 'O navegador bloqueou a janela do Google. Permita pop-ups e tente novamente.',
-      };
     default: {
       const raw = error instanceof Error ? error.message : String(error ?? '');
       return {
@@ -189,45 +175,7 @@ export function mapFirebaseAuthError(error: unknown): MappedFirebaseAuthError {
   }
 }
 
-export async function probeEmailPasswordProvider(): Promise<{
-  enabled: boolean;
-  reason?: string;
-}> {
-  if (!firebaseConfig.apiKey) {
-    return { enabled: false, reason: 'Chave do Firebase não configurada.' };
-  }
-  try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: 'probe-provider-check@invalid.local',
-          password: 'ProbePasswordCheck!123',
-          returnSecureToken: false,
-        }),
-      }
-    );
-    const body = (await res.json().catch(() => ({}))) as {
-      error?: { message?: string };
-    };
-    const errCode = body?.error?.message || '';
-    if (
-      errCode.includes('PASSWORD_LOGIN_DISABLED') ||
-      errCode.includes('OPERATION_NOT_ALLOWED')
-    ) {
-      return {
-        enabled: false,
-        reason:
-          'O provedor E-mail/senha está desativado no Console do Firebase (Authentication > Sign-in method > E-mail/senha).',
-      };
-    }
-    return { enabled: true };
-  } catch {
-    return { enabled: true };
-  }
-}
+
 
 export function handleFirestoreError(
   error: unknown,
@@ -269,27 +217,7 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-export async function signInWithGoogle(): Promise<{
-  idToken: string;
-  uid: string;
-  email: string;
-  displayName: string;
-}> {
-  await persistenceReady;
-  try {
-    const result = await signInWithPopup(auth, googleProvider);
-    const idToken = await result.user.getIdToken();
-    return {
-      idToken,
-      uid: result.user.uid,
-      email: result.user.email || '',
-      displayName: result.user.displayName || result.user.email || 'Usuário Google',
-    };
-  } catch (err) {
-    const mapped = mapFirebaseAuthError(err);
-    throw new FirebaseProvisioningError(mapped.code, mapped.message, mapped.isProviderDisabled);
-  }
-}
+
 
 export async function signInWithFirebaseEmail(
   email: string,
@@ -318,14 +246,7 @@ export async function signInWithFirebaseEmail(
   }
 }
 
-export async function sendFirebasePasswordReset(email: string): Promise<void> {
-  try {
-    await sendPasswordResetEmail(auth, email.trim());
-  } catch (err) {
-    const mapped = mapFirebaseAuthError(err);
-    throw new FirebaseProvisioningError(mapped.code, mapped.message, mapped.isProviderDisabled);
-  }
-}
+
 
 export function subscribeFirebaseAuthState(
   cb: (user: FirebaseUser | null) => void

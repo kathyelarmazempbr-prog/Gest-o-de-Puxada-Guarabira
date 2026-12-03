@@ -29,10 +29,11 @@ import type {
 import type { ImportPreviewReport } from '../utils/logisticsModules.ts';
 import type { OfflineQueuedAction } from '../utils/offlineQueue.ts';
 import type { ScheduleConflictItem, ScheduleConflictReport } from '../utils/scheduling.ts';
-import firebaseConfig from '../../firebase-applet-config.json';
-import { firebaseAdapter, setStandaloneActiveUser } from './firebaseClientAdapter.ts';
-
-const firebaseConfigured = Boolean(firebaseConfig?.projectId && firebaseConfig?.apiKey);
+import {
+  firebaseAdapter,
+  getBootstrapStatus,
+  setStandaloneActiveUser,
+} from './firebaseClientAdapter.ts';
 
 export interface AuthStatusResponse {
   bootstrapped: boolean;
@@ -65,10 +66,9 @@ export interface OperationalDataResponse {
 
 // Token held strictly in JS memory (never localStorage/sessionStorage)
 let memoryToken: string | null = null;
-let standaloneFirebaseMode = firebaseConfigured;
 
 export function isStandaloneFirebaseMode(): boolean {
-  return standaloneFirebaseMode;
+  return true;
 }
 
 export function setAuthToken(token: string | null): void {
@@ -82,122 +82,42 @@ export function getAuthToken(): string | null {
   return memoryToken;
 }
 
-async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers);
-  if (!headers.has('Content-Type') && options.body) {
-    headers.set('Content-Type', 'application/json');
-  }
-  if (memoryToken) {
-    headers.set('Authorization', `Bearer ${memoryToken}`);
-  }
-
-  const res = await fetch(url, { ...options, headers });
-  const text = await res.text();
-  let data: unknown = {};
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = { error: text };
-    }
-  }
-
-  if (!res.ok) {
-    const errMsg =
-      typeof data === 'object' &&
-      data !== null &&
-      'error' in data &&
-      typeof (data as { error: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `Erro HTTP ${res.status}`;
-    throw new Error(errMsg);
-  }
-  return data as T;
-}
-
+/**
+ * Universal API layer exclusively bound to Firebase Firestore, Authentication, and Storage
+ * on the project "gestao-de-puxada-55d7e" (database "ai-studio-puxadapaubrasilg-502b1248-dba7-4e84-89d7-335fe88548f6").
+ * All legacy local/mock databases and alternate backend routes are completely disconnected.
+ */
 export const api = {
   getAuthStatus: async (): Promise<AuthStatusResponse> => {
-    if (firebaseConfigured) {
-      standaloneFirebaseMode = true;
-      return {
-        bootstrapped: true,
-        envPasscodeConfigured: false,
-        standaloneFirebase: true,
-      };
-    }
-
-    try {
-      const res = await fetch('./api/auth/status');
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const parsed = (await res.json()) as AuthStatusResponse;
-        standaloneFirebaseMode = false;
-        return { ...parsed, standaloneFirebase: false };
-      }
-    } catch {
-      // Backend Express indisponível (hospedagem estática Vite/GitHub)
-    }
-    standaloneFirebaseMode = true;
+    const bootstrap = await getBootstrapStatus();
     return {
-      bootstrapped: true,
+      bootstrapped: bootstrap.bootstrapped,
       envPasscodeConfigured: false,
       standaloneFirebase: true,
     };
   },
 
-  bootstrapAdmin: (payload: { matricula: string; name: string; email?: string; password: string; passcode?: string }) =>
-    standaloneFirebaseMode
-      ? Promise.reject(new Error('Use sua conta Google ou E-mail cadastrado no Firebase para acessar.'))
-      : request<AuthSessionResponse>('/api/auth/bootstrap', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+  bootstrapAdmin: (payload: { matricula: string; name: string; password: string; passcode?: string }) =>
+    firebaseAdapter.bootstrapAdmin(payload),
 
   login: (payload: { matricula: string; password: string }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.login(payload)
-      : request<AuthSessionResponse>('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
-
-  firebaseLogin: (idToken: string) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.firebaseLogin(idToken)
-      : request<AuthSessionResponse>('/api/auth/firebase-login', {
-          method: 'POST',
-          body: JSON.stringify({ idToken }),
-        }),
+    firebaseAdapter.login(payload),
 
   getMe: () =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.getMe()
-      : request<{ user: UserAccount }>('/api/auth/me'),
+    firebaseAdapter.getMe(),
 
   getData: () =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.getData()
-      : request<OperationalDataResponse>('/api/data'),
+    firebaseAdapter.getData(),
 
   // Driver Real-Time Operations (drivers assume assigned trips and execute 5 sequential steps)
   driverAssumeTrip: (
     tripId: string,
     payload?: { startKm?: number; gps?: GpsCoordinates | null; clientEventId?: string }
   ) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.driverAssumeTrip(tripId, payload)
-      : request<Trip>(`/api/driver/trips/${encodeURIComponent(tripId)}/assume`, {
-          method: 'POST',
-          body: JSON.stringify(payload ?? {}),
-        }),
+    firebaseAdapter.driverAssumeTrip(tripId, payload),
 
   driverRequestAdjustment: (tripId: string, reason: string) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.driverRequestAdjustment(tripId, reason)
-      : request<Trip>(`/api/driver/trips/${encodeURIComponent(tripId)}/request-adjustment`, {
-          method: 'POST',
-          body: JSON.stringify({ reason }),
-        }),
+    firebaseAdapter.driverRequestAdjustment(tripId, reason),
 
   driverAdvanceStep: (
     tripId: string,
@@ -211,31 +131,13 @@ export const api = {
       clientEventId?: string;
     }
   ) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.driverAdvanceStep(tripId, payload)
-      : request<Trip>(`/api/driver/trips/${encodeURIComponent(tripId)}/advance`, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.driverAdvanceStep(tripId, payload),
 
   driverSyncBatch: (actions: OfflineQueuedAction[]) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.driverSyncBatch(actions)
-      : request<{ syncedIds: string[]; failed: Array<{ clientEventId: string; error: string }> }>(
-          '/api/driver/trips/sync-batch',
-          {
-            method: 'POST',
-            body: JSON.stringify({ actions }),
-          }
-        ),
+    firebaseAdapter.driverSyncBatch(actions),
 
   updateOwnDriverProfile: (payload: { avatarUrl?: string | null }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateOwnDriverProfile(payload)
-      : request<{ user: UserAccount; driver?: Driver | null }>('/api/driver/profile', {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.updateOwnDriverProfile(payload),
 
   // Admin Scheduling & Time-Offs (Folgas)
   checkScheduleConflicts: (payload: {
@@ -246,12 +148,7 @@ export const api = {
     scheduledTime?: string;
     overrideTimeOff?: boolean;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.checkScheduleConflicts(payload)
-      : request<ScheduleConflictReport>('/api/schedules/check-conflicts', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.checkScheduleConflicts(payload),
 
   createSchedule: (payload: {
     tripNumber?: string;
@@ -266,12 +163,7 @@ export const api = {
     notes?: string;
     overrideTimeOff?: boolean;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createSchedule(payload)
-      : request<Trip>('/api/schedules', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createSchedule(payload),
 
   updateSchedule: (
     id: string,
@@ -290,12 +182,7 @@ export const api = {
       clearAdjustmentRequest: boolean;
     }>
   ) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateSchedule(id, payload)
-      : request<Trip>(`/api/schedules/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.updateSchedule(id, payload),
 
   createTimeOff: (payload: {
     driverId: string;
@@ -305,12 +192,7 @@ export const api = {
     reason?: string;
     notes?: string;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createTimeOff(payload)
-      : request<{ timeOff: DriverTimeOff; conflicts: ScheduleConflictItem[] }>('/api/time-offs', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createTimeOff(payload),
 
   updateTimeOff: (
     id: string,
@@ -323,79 +205,37 @@ export const api = {
       notes: string;
     }>
   ) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateTimeOff(id, payload)
-      : request<{ timeOff: DriverTimeOff; conflicts: ScheduleConflictItem[] }>(
-          `/api/time-offs/${encodeURIComponent(id)}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify(payload),
-          }
-        ),
+    firebaseAdapter.updateTimeOff(id, payload),
 
   deleteTimeOff: (id: string) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.deleteTimeOff(id)
-      : request<{ ok: boolean }>(`/api/time-offs/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-        }),
+    firebaseAdapter.deleteTimeOff(id),
 
   // Factories
   createFactory: (payload: { code: string; name: string; uf: string; status: EntityStatus; notes?: string }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createFactory(payload)
-      : request<Factory>('/api/factories', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createFactory(payload),
 
   updateFactory: (id: string, payload: Partial<{ name: string; uf: string; status: EntityStatus; notes: string }>) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateFactory(id, payload)
-      : request<Factory>(`/api/factories/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.updateFactory(id, payload),
 
   // Drivers
   createDriver: (payload: { code: string; name: string; status: EntityStatus; notes?: string; avatarUrl?: string }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createDriver(payload)
-      : request<Driver>('/api/drivers', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createDriver(payload),
 
   updateDriver: (
     id: string,
     payload: Partial<{ code: string; name: string; status: EntityStatus; notes: string; avatarUrl: string | null }>
   ) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateDriver(id, payload)
-      : request<Driver>(`/api/drivers/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.updateDriver(id, payload),
 
   // Vehicles
   createVehicle: (payload: { plate: string; model?: string; status: EntityStatus; notes?: string }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createVehicle(payload)
-      : request<Vehicle>('/api/vehicles', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createVehicle(payload),
 
   updateVehicle: (
     id: string,
     payload: Partial<{ plate: string; model: string; status: EntityStatus; notes: string }>
   ) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateVehicle(id, payload)
-      : request<Vehicle>(`/api/vehicles/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.updateVehicle(id, payload),
 
   // Trips
   createTrip: (payload: {
@@ -431,75 +271,23 @@ export const api = {
     notes?: string;
     occurrenceSummary?: string;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createTrip(payload)
-      : request<Trip>('/api/trips', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createTrip(payload),
 
-  uploadAttachment: async (
+  uploadAttachment: (
     file: File | Blob,
     folder: 'agendamentos' | 'produtos' | 'refeicoes',
     filename?: string
-  ) => {
-    if (standaloneFirebaseMode) {
-      return await firebaseAdapter.uploadAttachment(file, folder, filename);
-    }
-
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(reader.result as string);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-
-    const headers = new Headers({ 'Content-Type': 'application/json' });
-    if (memoryToken) {
-      headers.set('Authorization', `Bearer ${memoryToken}`);
-    }
-    const res = await fetch('/api/storage/upload', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ fileDataUrl: dataUrl, folder, filename }),
-    });
-    const text = await res.text();
-    let data: any = {};
-    if (text) {
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = { error: text };
-      }
-    }
-    if (!res.ok) {
-      throw new Error(data.error || `Erro ao enviar anexo (${res.status})`);
-    }
-    return data as { url: string; storagePath: string };
-  },
+  ) =>
+    firebaseAdapter.uploadAttachment(file, folder, filename),
 
   updateTrip: (id: string, payload: Record<string, unknown>) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateTrip(id, payload)
-      : request<Trip>(`/api/trips/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.updateTrip(id, payload),
 
   adminCorrectTrip: (id: string, payload: Record<string, unknown> & { justification: string }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.adminCorrectTrip(id, payload)
-      : request<Trip>(`/api/trips/${encodeURIComponent(id)}/admin-correct`, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.adminCorrectTrip(id, payload),
 
   deleteTrip: (id: string) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.deleteTrip(id)
-      : request<{ ok: boolean; id: string }>(`/api/trips/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-        }),
+    firebaseAdapter.deleteTrip(id),
 
   // Occurrences
   createOccurrence: (payload: {
@@ -511,37 +299,22 @@ export const api = {
     gps?: GpsCoordinates | null;
     stepAtOccurrence?: TripStepKey;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createOccurrence(payload)
-      : request<Occurrence>('/api/occurrences', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createOccurrence(payload),
 
   deleteOccurrence: (id: string) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.deleteOccurrence(id)
-      : request<{ ok: boolean }>(`/api/occurrences/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-        }),
+    firebaseAdapter.deleteOccurrence(id),
 
   // Users & Settings
   createUser: (payload: {
     matricula: string;
     name: string;
     funcao?: string;
-    email?: string;
     role: UserRole;
     password: string;
     driverId?: string;
     avatarUrl?: string;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createUser(payload)
-      : request<UserAccount>('/api/users', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createUser(payload),
 
   updateUser: (
     id: string,
@@ -549,7 +322,6 @@ export const api = {
       matricula: string;
       name: string;
       funcao: string;
-      email: string;
       role: UserRole;
       active: boolean;
       password: string;
@@ -557,19 +329,10 @@ export const api = {
       avatarUrl: string | null;
     }>
   ) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateUser(id, payload)
-      : request<UserAccount>(`/api/users/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.updateUser(id, payload),
 
   deleteUser: (id: string) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.deleteUser(id)
-      : request<{ ok: boolean; id: string }>(`/api/users/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-        }),
+    firebaseAdapter.deleteUser(id),
 
   // Mileage (Quilometragem)
   createMileage: (payload: {
@@ -582,12 +345,7 @@ export const api = {
     originSource?: DataOriginSource;
     notes?: string;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createMileage(payload)
-      : request<MileageRecord>('/api/mileage', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createMileage(payload),
 
   validateMileage: (
     id: string,
@@ -597,19 +355,10 @@ export const api = {
       notes?: string;
     }
   ) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.validateMileage(id, payload)
-      : request<MileageRecord>(`/api/mileage/${encodeURIComponent(id)}/validate`, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.validateMileage(id, payload),
 
   deleteMileage: (id: string) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.deleteMileage(id)
-      : request<{ ok: boolean; id: string }>(`/api/mileage/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-        }),
+    firebaseAdapter.deleteMileage(id),
 
   // Meals (Despesas de Refeições)
   createMeal: (payload: {
@@ -623,12 +372,7 @@ export const api = {
     receiptUrl?: string;
     receiptStoragePath?: string;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.createMeal(payload)
-      : request<MealRecord>('/api/meals', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.createMeal(payload),
 
   updateMeal: (
     id: string,
@@ -643,19 +387,10 @@ export const api = {
       receiptStoragePath: string;
     }>
   ) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateMeal(id, payload)
-      : request<MealRecord>(`/api/meals/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.updateMeal(id, payload),
 
   deleteMeal: (id: string) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.deleteMeal(id)
-      : request<{ ok: boolean; id: string }>(`/api/meals/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-        }),
+    firebaseAdapter.deleteMeal(id),
 
   // Goals (Metas por Competência)
   saveGoal: (payload: {
@@ -672,19 +407,10 @@ export const api = {
     targetScheduleCompliancePct?: number;
     notes?: string;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.saveGoal(payload)
-      : request<GoalConfig>('/api/goals', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.saveGoal(payload),
 
   deleteGoal: (id: string) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.deleteGoal(id)
-      : request<{ ok: boolean; id: string }>(`/api/goals/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-        }),
+    firebaseAdapter.deleteGoal(id),
 
   // Import Center (Excel / CSV)
   previewImport: (payload: {
@@ -693,12 +419,7 @@ export const api = {
     mapping: Record<string, string>;
     allowOverwriteRealtime?: boolean;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.previewImport(payload)
-      : request<ImportPreviewReport>('/api/imports/preview', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.previewImport(payload),
 
   commitImport: (payload: {
     importType: ImportDataType;
@@ -707,74 +428,16 @@ export const api = {
     mapping: Record<string, string>;
     allowOverwriteRealtime?: boolean;
   }) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.commitImport(payload)
-      : request<ImportBatchLog>('/api/imports/commit', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.commitImport(payload),
 
   updateSettings: (payload: Partial<PlatformSettings>) =>
-    standaloneFirebaseMode
-      ? firebaseAdapter.updateSettings(payload)
-      : request<PlatformSettings>('/api/settings', {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }),
+    firebaseAdapter.updateSettings(payload),
 };
 
 export function subscribeRealtimeSocket(
-  onEvent: (event: { type: string; payload?: Record<string, unknown> }) => void,
-  onStatusChange?: (connected: boolean) => void
+  _onEvent: (event: { type: string; payload?: Record<string, unknown> }) => void,
+  _onStatusChange?: (connected: boolean) => void
 ): () => void {
-  const token = memoryToken;
-  if (standaloneFirebaseMode || !token || typeof window === 'undefined') {
-    return () => undefined;
-  }
-
-  let closed = false;
-  let socket: WebSocket | null = null;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function connect() {
-    if (closed || !memoryToken || standaloneFirebaseMode) return;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(memoryToken)}`;
-    socket = new WebSocket(wsUrl);
-
-    socket.onopen = () => {
-      onStatusChange?.(true);
-    };
-
-    socket.onmessage = (ev) => {
-      try {
-        const parsed = JSON.parse(ev.data) as { type?: string; payload?: Record<string, unknown> };
-        if (parsed.type && parsed.type !== 'CONNECTED') {
-          onEvent({ type: parsed.type, payload: parsed.payload });
-        }
-      } catch {
-        // Ignore malformed frame
-      }
-    };
-
-    socket.onclose = () => {
-      onStatusChange?.(false);
-      if (!closed) {
-        reconnectTimer = setTimeout(connect, 3000);
-      }
-    };
-
-    socket.onerror = () => {
-      socket?.close();
-    };
-  }
-
-  connect();
-
-  return () => {
-    closed = true;
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    socket?.close();
-    onStatusChange?.(false);
-  };
+  // Real-time synchronization is handled exclusively via Firestore onSnapshot in firestoreSync.ts
+  return () => undefined;
 }

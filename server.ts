@@ -744,6 +744,15 @@ async function startServer(): Promise<void> {
   const server = http.createServer(app);
   app.use(express.json({ limit: '25mb' }));
 
+  // Desconectar qualquer outro banco de dados: a plataforma vincula-se exclusivamente ao Firebase gestao-de-puxada-55d7e
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(410).json({
+      error: 'Banco de dados local desconectado. A plataforma opera exclusivamente integrada ao Firebase gestao-de-puxada-55d7e.',
+      database: 'ai-studio-puxadapaubrasilg-502b1248-dba7-4e84-89d7-335fe88548f6',
+      projectId: 'gestao-de-puxada-55d7e',
+    });
+  });
+
   const uploadsDir = path.resolve(process.cwd(), 'data', 'uploads');
   fs.mkdirSync(uploadsDir, { recursive: true });
   fs.mkdirSync(path.join(uploadsDir, 'agendamentos'), { recursive: true });

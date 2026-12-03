@@ -9,7 +9,8 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { db } from '../lib/firebase.ts';
+import { getStandaloneActiveUser } from './firebaseClientAdapter.ts';
 import type {
   Driver,
   DriverTimeOff,
@@ -29,29 +30,9 @@ function sanitizeId(raw: string): string {
 }
 
 export async function syncFirebaseUserProfile(user: UserAccount): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
-  const uid = sanitizeId(fbUser.uid);
-  const email = (fbUser.email || user.email || '').slice(0, 160);
+  const uid = sanitizeId(user.id);
+  const email = (user.email || '').slice(0, 160);
   try {
-    // Ensure /admins/{uid} marker exists for verified bootstrapped admin
-    if (
-      user.role === 'ADMINISTRADOR' &&
-      fbUser.emailVerified &&
-      (fbUser.email || '') === 'kathyelarmazempbr@gmail.com'
-    ) {
-      const adminRef = doc(db, 'admins', uid);
-      const adminSnap = await getDocFromServer(adminRef).catch(() => null);
-      if (!adminSnap?.exists()) {
-        await setDoc(adminRef, {
-          uid,
-          email,
-          createdAt: serverTimestamp(),
-        }).catch(() => undefined);
-      }
-    }
-
     const userRef = doc(db, 'users', uid);
     const existingSnap = await getDocFromServer(userRef).catch(() => null);
 
@@ -64,16 +45,13 @@ export async function syncFirebaseUserProfile(user: UserAccount): Promise<void> 
       if (user.avatarUrl) {
         patch.avatarUrl = user.avatarUrl.slice(0, 700000);
       }
-      // Only admin updates protected fields (active, blocked, role) via rules
-      if (
-        user.role === 'ADMINISTRADOR' ||
-        (fbUser.emailVerified && fbUser.email === 'kathyelarmazempbr@gmail.com')
-      ) {
+      if (user.role === 'ADMINISTRADOR') {
         patch.role = user.role;
         patch.active = user.active;
         patch.blocked = Boolean(user.blocked);
         if (user.driverId) patch.driverId = sanitizeId(user.driverId);
         if (user.driverCode) patch.driverCode = user.driverCode.slice(0, 40);
+        if (user.matricula) patch.matricula = user.matricula.slice(0, 40);
       }
       await updateDoc(userRef, patch);
       return;
@@ -81,16 +59,19 @@ export async function syncFirebaseUserProfile(user: UserAccount): Promise<void> 
 
     const payload: Record<string, unknown> = {
       uid,
+      ownerUid: uid,
+      matricula: user.matricula.slice(0, 40),
+      driverCode: (user.driverCode || user.matricula).slice(0, 40),
       name: user.name.slice(0, 120) || 'Usuário',
-      email,
       role: user.role,
       active: user.active,
       blocked: Boolean(user.blocked),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (email) payload.email = email;
+    if (user.funcao) payload.funcao = user.funcao.slice(0, 120);
     if (user.driverId) payload.driverId = sanitizeId(user.driverId);
-    if (user.driverCode) payload.driverCode = user.driverCode.slice(0, 40);
     if (user.avatarUrl) payload.avatarUrl = user.avatarUrl.slice(0, 700000);
 
     await setDoc(userRef, payload);
@@ -100,9 +81,6 @@ export async function syncFirebaseUserProfile(user: UserAccount): Promise<void> 
 }
 
 export async function mirrorDriverToFirestore(driver: Driver): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
   const docId = sanitizeId(driver.id);
   const driverRef = doc(db, 'drivers', docId);
   try {
@@ -143,10 +121,7 @@ export async function mirrorDriverToFirestore(driver: Driver): Promise<void> {
 }
 
 export async function mirrorUserStatusToFirestore(targetUser: UserAccount): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !targetUser.firebaseUid) return;
-
-  const uid = sanitizeId(targetUser.firebaseUid);
+  const uid = sanitizeId(targetUser.id);
   const userRef = doc(db, 'users', uid);
   try {
     const snap = await getDocFromServer(userRef).catch(() => null);
@@ -160,6 +135,7 @@ export async function mirrorUserStatusToFirestore(targetUser: UserAccount): Prom
     };
     if (targetUser.driverId) patch.driverId = sanitizeId(targetUser.driverId);
     if (targetUser.driverCode) patch.driverCode = targetUser.driverCode.slice(0, 40);
+    if (targetUser.matricula) patch.matricula = targetUser.matricula.slice(0, 40);
     await updateDoc(userRef, patch);
   } catch (err) {
     console.warn(`Firestore user status mirror (${uid}) skipped:`, err instanceof Error ? err.message : err);
@@ -167,11 +143,9 @@ export async function mirrorUserStatusToFirestore(targetUser: UserAccount): Prom
 }
 
 export async function mirrorTripCreateToFirestore(trip: Trip): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
+  const actor = getStandaloneActiveUser();
   const tripDocId = sanitizeId(trip.id);
-  const ownerUid = sanitizeId(fbUser.uid);
+  const ownerUid = sanitizeId(actor?.id || trip.driverId || 'sistema');
   const path = `trips/${tripDocId}`;
 
   try {
@@ -206,7 +180,6 @@ export async function mirrorTripCreateToFirestore(trip: Trip): Promise<void> {
     if (trip.produtosImageUrl) docPayload.produtosImageUrl = trip.produtosImageUrl.slice(0, 1000);
     if (trip.produtosStoragePath) docPayload.produtosStoragePath = trip.produtosStoragePath.slice(0, 500);
     if (trip.arrivalDate) docPayload.arrivalDate = trip.arrivalDate.slice(0, 40);
-    if (trip.timerStartedAt) docPayload.timerStartedAt = trip.timerStartedAt.slice(0, 40);
     if (trip.scheduledDate) docPayload.scheduledDate = trip.scheduledDate.slice(0, 20);
     if (trip.scheduledTime) docPayload.scheduledTime = trip.scheduledTime.slice(0, 10);
     if (typeof trip.overrideTimeOff === 'boolean') docPayload.overrideTimeOff = trip.overrideTimeOff;
@@ -244,9 +217,6 @@ export async function mirrorTripCreateToFirestore(trip: Trip): Promise<void> {
 export const mirrorScheduleCreateToFirestore = mirrorTripCreateToFirestore;
 
 export async function mirrorTripUpdateToFirestore(trip: Trip): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
   const tripDocId = sanitizeId(trip.id);
   try {
     const updatePayload: Record<string, unknown> = {
@@ -290,23 +260,21 @@ export async function mirrorTripUpdateToFirestore(trip: Trip): Promise<void> {
 }
 
 export async function mirrorTripAssumeToFirestore(trip: Trip): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
+  const actor = getStandaloneActiveUser();
   const tripDocId = sanitizeId(trip.id);
   try {
     const assumePayload: Record<string, unknown> = {
       status: trip.status,
       assumedAt: (trip.assumedAt || new Date().toISOString()).slice(0, 40),
-      assumedBy: sanitizeId(trip.assumedBy || fbUser.uid),
-      assumedByName: (trip.assumedByName || 'Motorista').slice(0, 120),
+      assumedBy: sanitizeId(trip.assumedBy || actor?.id || 'motorista'),
+      assumedByName: (trip.assumedByName || actor?.name || 'Motorista').slice(0, 120),
       updatedAt: serverTimestamp(),
     };
     if (typeof trip.startKm === 'number' && trip.startKm >= 0) {
       assumePayload.startKm = trip.startKm;
       assumePayload.startKmRecordedAt = (trip.startKmRecordedAt || trip.assumedAt || new Date().toISOString()).slice(0, 40);
-      assumePayload.startKmRecordedBy = sanitizeId(trip.startKmRecordedBy || trip.assumedBy || fbUser.uid);
-      assumePayload.startKmRecordedByName = (trip.startKmRecordedByName || trip.assumedByName || 'Motorista').slice(0, 120);
+      assumePayload.startKmRecordedBy = sanitizeId(trip.startKmRecordedBy || trip.assumedBy || actor?.id || 'motorista');
+      assumePayload.startKmRecordedByName = (trip.startKmRecordedByName || trip.assumedByName || actor?.name || 'Motorista').slice(0, 120);
     }
     await updateDoc(doc(db, 'trips', tripDocId), assumePayload);
   } catch (err) {
@@ -315,9 +283,7 @@ export async function mirrorTripAssumeToFirestore(trip: Trip): Promise<void> {
 }
 
 export async function mirrorTimeOffToFirestore(tf: DriverTimeOff): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
+  const actor = getStandaloneActiveUser();
   const docId = sanitizeId(tf.id);
   try {
     const payload: Record<string, unknown> = {
@@ -327,8 +293,8 @@ export async function mirrorTimeOffToFirestore(tf: DriverTimeOff): Promise<void>
       driverName: tf.driverName.slice(0, 120),
       date: tf.date.slice(0, 20),
       status: tf.status,
-      createdBy: sanitizeId(fbUser.uid),
-      createdByName: tf.createdByName.slice(0, 120),
+      createdBy: sanitizeId(actor?.id || 'sistema'),
+      createdByName: (tf.createdByName || actor?.name || 'Administração').slice(0, 120),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -348,11 +314,9 @@ export async function mirrorTripStepToFirestore(
   step: TripStepKey,
   gps?: GpsCoordinates | null
 ): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
+  const actor = getStandaloneActiveUser();
   const tripDocId = sanitizeId(trip.id);
-  const ownerUid = sanitizeId(fbUser.uid);
+  const ownerUid = sanitizeId(actor?.id || trip.driverId || 'sistema');
 
   try {
     const updatePayload: Record<string, unknown> = {
@@ -362,7 +326,6 @@ export async function mirrorTripStepToFirestore(
 
     if (step === 'SAIDA_REVENDA') {
       if (trip.departureDate) updatePayload.departureDate = trip.departureDate.slice(0, 40);
-      if (trip.timerStartedAt) updatePayload.timerStartedAt = trip.timerStartedAt.slice(0, 40);
       if (typeof trip.startKm === 'number' && trip.startKm >= 0) {
         updatePayload.startKm = trip.startKm;
         if (trip.startKmRecordedAt) updatePayload.startKmRecordedAt = trip.startKmRecordedAt.slice(0, 40);
@@ -419,15 +382,13 @@ export async function mirrorTripStepToFirestore(
 }
 
 export async function mirrorOccurrenceToFirestore(occ: Occurrence): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
+  const actor = getStandaloneActiveUser();
   const occId = sanitizeId(occ.id);
   try {
     await setDoc(doc(db, 'occurrences', occId), {
       id: occId,
       tripId: sanitizeId(occ.tripId),
-      ownerUid: sanitizeId(fbUser.uid),
+      ownerUid: sanitizeId(actor?.id || 'sistema'),
       type: occ.type,
       description: occ.description.slice(0, 1000),
       createdAt: serverTimestamp(),
@@ -438,14 +399,12 @@ export async function mirrorOccurrenceToFirestore(occ: Occurrence): Promise<void
 }
 
 export async function mirrorMileageToFirestore(record: MileageRecord): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
+  const actor = getStandaloneActiveUser();
   const docId = sanitizeId(record.id);
   try {
     const payload: Record<string, unknown> = {
       id: docId,
-      ownerUid: sanitizeId(fbUser.uid),
+      ownerUid: sanitizeId(actor?.id || 'sistema'),
       vehicleId: sanitizeId(record.vehicleId),
       vehiclePlate: record.vehiclePlate.slice(0, 16),
       date: record.date.slice(0, 20),
@@ -454,8 +413,8 @@ export async function mirrorMileageToFirestore(record: MileageRecord): Promise<v
       kmDriven: record.kmDriven,
       originSource: record.originSource,
       validationStatus: record.validationStatus,
-      createdBy: sanitizeId(fbUser.uid),
-      createdByName: record.createdByName.slice(0, 120),
+      createdBy: sanitizeId(actor?.id || 'sistema'),
+      createdByName: (record.createdByName || actor?.name || 'Operação').slice(0, 120),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -478,14 +437,12 @@ export async function mirrorMileageToFirestore(record: MileageRecord): Promise<v
 }
 
 export async function mirrorMealToFirestore(meal: MealRecord): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
+  const actor = getStandaloneActiveUser();
   const docId = sanitizeId(meal.id);
   try {
     const payload: Record<string, unknown> = {
       id: docId,
-      ownerUid: sanitizeId(fbUser.uid),
+      ownerUid: sanitizeId(actor?.id || 'sistema'),
       driverId: sanitizeId(meal.driverId),
       driverCode: meal.driverCode.slice(0, 40),
       driverName: meal.driverName.slice(0, 120),
@@ -493,8 +450,8 @@ export async function mirrorMealToFirestore(meal: MealRecord): Promise<void> {
       mealType: meal.mealType,
       amount: meal.amount,
       originSource: meal.originSource,
-      createdBy: sanitizeId(fbUser.uid),
-      createdByName: meal.createdByName.slice(0, 120),
+      createdBy: sanitizeId(actor?.id || 'sistema'),
+      createdByName: (meal.createdByName || actor?.name || 'Operação').slice(0, 120),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -513,9 +470,7 @@ export async function mirrorMealToFirestore(meal: MealRecord): Promise<void> {
 }
 
 export async function mirrorGoalToFirestore(goal: GoalConfig): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
+  const actor = getStandaloneActiveUser();
   const docId = sanitizeId(goal.id);
   try {
     const payload: Record<string, unknown> = {
@@ -525,8 +480,8 @@ export async function mirrorGoalToFirestore(goal: GoalConfig): Promise<void> {
       targetEntityCode: goal.targetEntityCode.slice(0, 40),
       targetEntityName: goal.targetEntityName.slice(0, 120),
       periodKey: goal.periodKey.slice(0, 20),
-      createdBy: sanitizeId(fbUser.uid),
-      createdByName: goal.createdByName.slice(0, 120),
+      createdBy: sanitizeId(actor?.id || 'sistema'),
+      createdByName: (goal.createdByName || actor?.name || 'Gestão').slice(0, 120),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -549,9 +504,7 @@ export async function mirrorGoalToFirestore(goal: GoalConfig): Promise<void> {
 }
 
 export async function mirrorImportBatchToFirestore(batch: ImportBatchLog): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
-
+  const actor = getStandaloneActiveUser();
   const docId = sanitizeId(batch.id);
   try {
     await setDoc(doc(db, 'importBatches', docId), {
@@ -565,8 +518,8 @@ export async function mirrorImportBatchToFirestore(batch: ImportBatchLog): Promi
       errorCount: batch.errorCount,
       summary: batch.summary.slice(0, 600),
       warnings: (batch.warnings || []).slice(0, 200).map((w) => String(w).slice(0, 300)),
-      importedBy: sanitizeId(fbUser.uid),
-      importedByName: batch.importedByName.slice(0, 120),
+      importedBy: sanitizeId(actor?.id || 'sistema'),
+      importedByName: (batch.importedByName || actor?.name || 'Gestão').slice(0, 120),
       createdAt: serverTimestamp(),
     });
   } catch (err) {
@@ -579,24 +532,14 @@ export function subscribeFirestoreRealtimeSignal(
   onSignal: () => void,
   onStatusChange?: (connected: boolean) => void
 ): () => void {
-  const fbUser = auth.currentUser;
-  if (!fbUser) {
-    onStatusChange?.(false);
-    return () => undefined;
-  }
+  const isDriver = user.role === 'MOTORISTA';
+  const tripsQuery = isDriver && user.driverId
+    ? query(collection(db, 'trips'), where('driverId', '==', sanitizeId(user.driverId)))
+    : collection(db, 'trips');
 
-  const uid = sanitizeId(fbUser.uid);
-  const isBootstrappedAdmin =
-    fbUser.emailVerified && fbUser.email === 'kathyelarmazempbr@gmail.com';
-  const tripsQuery = isBootstrappedAdmin
-    ? collection(db, 'trips')
-    : user.role === 'MOTORISTA'
-    ? query(collection(db, 'trips'), where('driverUid', '==', uid))
-    : query(collection(db, 'trips'), where('ownerUid', '==', uid));
-
-  const timeOffsQuery = isBootstrappedAdmin
-    ? collection(db, 'timeOffs')
-    : query(collection(db, 'timeOffs'), where('driverUid', '==', uid));
+  const timeOffsQuery = isDriver && user.driverId
+    ? query(collection(db, 'timeOffs'), where('driverId', '==', sanitizeId(user.driverId)))
+    : collection(db, 'timeOffs');
 
   const unsubTrips = onSnapshot(
     tripsQuery,
@@ -604,11 +547,9 @@ export function subscribeFirestoreRealtimeSignal(
       onStatusChange?.(true);
       onSignal();
     },
-    (error) => {
+    (err) => {
+      console.warn('Realtime trips snapshot notice:', err?.message || err);
       onStatusChange?.(false);
-      if (user.authProvider === 'firebase') {
-        handleFirestoreError(error, OperationType.LIST, 'trips');
-      }
     }
   );
 
@@ -618,11 +559,9 @@ export function subscribeFirestoreRealtimeSignal(
       onStatusChange?.(true);
       onSignal();
     },
-    (error) => {
+    (err) => {
+      console.warn('Realtime timeOffs snapshot notice:', err?.message || err);
       onStatusChange?.(false);
-      if (user.authProvider === 'firebase') {
-        handleFirestoreError(error, OperationType.LIST, 'timeOffs');
-      }
     }
   );
 

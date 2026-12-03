@@ -8,6 +8,17 @@
         "ok": { "type": "boolean" }
       }
     },
+    "SystemBootstrap": {
+      "title": "SystemBootstrap",
+      "description": "One-time bootstrap lock recording initial administrator setup.",
+      "type": "object",
+      "properties": {
+        "bootstrapped": { "type": "boolean" },
+        "adminUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bootstrapped", "adminUid", "createdAt"]
+    },
     "AdminMarker": {
       "title": "AdminMarker",
       "description": "Privilege marker confirming an administrator UID.",
@@ -21,22 +32,27 @@
     },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated platform user profile with role and optional driver linkage.",
+      "description": "Platform user profile and credentials with role and optional driver linkage.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "email": { "type": "string", "format": "email", "maxLength": 160 },
-        "role": { "type": "string", "enum": ["ADMINISTRADOR", "OPERADOR", "CONSULTA", "MOTORISTA"] },
-        "driverId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "matricula": { "type": "string", "maxLength": 40 },
         "driverCode": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "funcao": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "password": { "type": "string", "maxLength": 255 },
+        "passwordHash": { "type": "string", "maxLength": 255 },
+        "role": { "type": "string", "enum": ["ADMINISTRADOR", "SUPERVISOR", "OPERADOR", "CONSULTA", "MOTORISTA"] },
+        "driverId": { "type": "string", "maxLength": 128 },
         "avatarUrl": { "type": "string", "maxLength": 700000 },
         "active": { "type": "boolean" },
         "blocked": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "name", "email", "role", "active", "createdAt", "updatedAt"]
+      "required": ["uid", "name", "role", "active", "createdAt", "updatedAt"]
     },
     "Factory": {
       "title": "Factory",
@@ -64,6 +80,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "status": { "type": "string", "enum": ["ATIVO", "INATIVO"] },
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "blocked": { "type": "boolean" },
         "avatarUrl": { "type": "string", "maxLength": 700000 },
@@ -473,6 +490,10 @@
     "/test/{testId}": {
       "schema": { "$ref": "#/entities/TestConnection" },
       "description": "Connection health check document."
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemBootstrap" },
+      "description": "One-time bootstrap state document."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminMarker" },

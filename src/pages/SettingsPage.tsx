@@ -46,7 +46,6 @@ export function SettingsPage({
   const [newMatricula, setNewMatricula] = useState('');
   const [newName, setNewName] = useState('');
   const [newFuncao, setNewFuncao] = useState('');
-  const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('OPERADOR');
   const [newDriverId, setNewDriverId] = useState(activeDrivers[0]?.id ?? '');
   const [newPassword, setNewPassword] = useState('');
@@ -58,7 +57,6 @@ export function SettingsPage({
   const [editName, setEditName] = useState('');
   const [editFuncao, setEditFuncao] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('OPERADOR');
-  const [editEmail, setEditEmail] = useState('');
   const [editPassword, setEditPassword] = useState('');
   const [editActive, setEditActive] = useState(true);
   const [editDriverId, setEditDriverId] = useState('');
@@ -73,7 +71,6 @@ export function SettingsPage({
     setEditName(u.name);
     setEditFuncao(u.funcao || '');
     setEditRole(u.role);
-    setEditEmail(u.email || '');
     setEditPassword('');
     setEditActive(u.active);
     setEditDriverId(u.driverId || activeDrivers[0]?.id || '');
@@ -96,7 +93,6 @@ export function SettingsPage({
         matricula: editMatricula.trim().toUpperCase(),
         name: editName.trim(),
         funcao: editFuncao.trim() || undefined,
-        email: editEmail.trim() || undefined,
         role: editRole,
         active: editActive,
         password: editPassword ? editPassword : undefined,
@@ -168,7 +164,6 @@ export function SettingsPage({
         matricula: newMatricula.trim().toUpperCase(),
         name: newName,
         funcao: newFuncao || undefined,
-        email: newEmail ? newEmail.trim() : undefined,
         role: newRole,
         password: newPassword,
         driverId: newRole === 'MOTORISTA' ? newDriverId : undefined,
@@ -176,7 +171,6 @@ export function SettingsPage({
       setNewMatricula('');
       setNewName('');
       setNewFuncao('');
-      setNewEmail('');
       setNewPassword('');
       onChanged();
     } catch (err) {
@@ -359,7 +353,12 @@ export function SettingsPage({
             </div>
           )}
 
-          <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end">
+          <form
+            onSubmit={handleCreateUser}
+            className={`grid grid-cols-1 sm:grid-cols-2 ${
+              newRole === 'MOTORISTA' ? 'lg:grid-cols-7' : 'lg:grid-cols-6'
+            } gap-3 items-end`}
+          >
             <div>
               <label htmlFor="u-matricula" className="block text-xs font-medium text-slate-200 mb-1">
                 Matrícula *
@@ -418,7 +417,7 @@ export function SettingsPage({
                 <option value="MOTORISTA" className="bg-[#08132B]">MOTORISTA</option>
               </select>
             </div>
-            {newRole === 'MOTORISTA' ? (
+            {newRole === 'MOTORISTA' && (
               <div>
                 <label htmlFor="u-driver" className="block text-xs font-medium text-slate-200 mb-1">
                   Motorista *
@@ -436,20 +435,6 @@ export function SettingsPage({
                     </option>
                   ))}
                 </select>
-              </div>
-            ) : (
-              <div>
-                <label htmlFor="u-email" className="block text-xs font-medium text-slate-200 mb-1">
-                  E-mail (opcional)
-                </label>
-                <input
-                  id="u-email"
-                  type="email"
-                  value={newEmail}
-                  onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder="opcional@empresa"
-                  className="w-full rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
-                />
               </div>
             )}
             <div>
@@ -485,7 +470,6 @@ export function SettingsPage({
                   <th className="py-2.5 px-3">Nome</th>
                   <th className="py-2.5 px-3">Função</th>
                   <th className="py-2.5 px-3">Perfil</th>
-                  <th className="py-2.5 px-3">E-mail</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3">Último Acesso</th>
                   <th className="py-2.5 px-3 text-right">Ação</th>
@@ -511,7 +495,6 @@ export function SettingsPage({
                         <option value="MOTORISTA" className="bg-[#08132B]">MOTORISTA</option>
                       </select>
                     </td>
-                    <td className="py-3 px-3 font-mono text-slate-300">{u.email || '—'}</td>
                     <td className="py-3 px-3">
                       <span
                         className={`inline-flex px-2.5 py-0.5 rounded-md border text-xs font-medium ${
@@ -644,16 +627,7 @@ export function SettingsPage({
                         </select>
                       </div>
                     )}
-                    <div>
-                      <label className="block text-xs font-medium text-slate-200 mb-1">E-mail (opcional)</label>
-                      <input
-                        type="email"
-                        value={editEmail}
-                        onChange={(e) => setEditEmail(e.target.value)}
-                        className="w-full rounded-xl bg-[#060E23] border border-blue-500/25 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
-                      />
-                    </div>
-                    <div>
+                    <div className="sm:col-span-2">
                       <label className="block text-xs font-medium text-slate-200 mb-1">Nova Senha (opcional)</label>
                       <input
                         type="password"

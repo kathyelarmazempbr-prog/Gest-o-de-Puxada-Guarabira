@@ -1,13 +1,3 @@
-import { deleteApp, initializeApp } from 'firebase/app';
-import {
-  createUserWithEmailAndPassword,
-  getAuth,
-  inMemoryPersistence,
-  setPersistence,
-  signInWithEmailAndPassword,
-  signOut,
-  updateProfile,
-} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -20,17 +10,11 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
-import firebaseConfig from '../../firebase-applet-config.json';
 import { INITIAL_SETTINGS } from '../constants/defaultSettings.ts';
-import {
-  auth,
-  db,
-  mapFirebaseAuthError,
-  signInWithFirebaseEmail,
-  storage,
-} from '../lib/firebase.ts';
+import { db, storage } from '../lib/firebase.ts';
 import type {
   AuditLog,
   DataOriginSource,
@@ -88,6 +72,7 @@ import {
   validateTimeOffConflicts,
 } from '../utils/scheduling.ts';
 import type { ScheduleConflictItem, ScheduleConflictReport } from '../utils/scheduling.ts';
+import { normalizeMatricula, resolveMatriculaLoginEmail } from '../utils/matriculaAuth.ts';
 import type { AuthSessionResponse, OperationalDataResponse } from './api.ts';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'kathyelarmazempbr@gmail.com';
@@ -205,117 +190,151 @@ function computeVehicleLastKmMapFromSnapshot(
   return map;
 }
 
+const SESSION_STORAGE_KEY = 'puxada_active_user_session';
+
+async function hashPassword(plain: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+    try {
+      const encoder = new TextEncoder();
+      const data = encoder.encode(plain);
+      const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(hashBuffer))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      // Fallback below
+    }
+  }
+  let h = 0;
+  for (let i = 0; i < plain.length; i++) {
+    h = (Math.imul(31, h) + plain.charCodeAt(i)) | 0;
+  }
+  return `h_${Math.abs(h).toString(16)}`;
+}
+
+function saveStoredSession(user: UserAccount | null): void {
+  try {
+    if (user) {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+function loadStoredSession(): UserAccount | null {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as UserAccount;
+  } catch {
+    return null;
+  }
+}
+
 export function setStandaloneActiveUser(user: UserAccount | null): void {
   activeStandaloneUser = user;
+  saveStoredSession(user);
   if (!user) {
     cachedStandaloneData = null;
   }
 }
 
 export function getStandaloneActiveUser(): UserAccount | null {
+  if (!activeStandaloneUser) {
+    activeStandaloneUser = loadStoredSession();
+  }
   return activeStandaloneUser;
 }
 
-export async function resolveStandaloneFirebaseSession(): Promise<AuthSessionResponse> {
-  await auth.authStateReady();
-  const fbUser = auth.currentUser;
-  if (!fbUser) {
-    throw new Error('Sessão Firebase não encontrada. Faça login novamente.');
+function toPublicEmail(rawEmail: unknown): string | undefined {
+  if (typeof rawEmail !== 'string') return undefined;
+  const trimmed = rawEmail.trim().toLowerCase();
+  if (!trimmed || trimmed.endsWith('@acesso.paubrasil.local')) return undefined;
+  return trimmed;
+}
+
+function extractMatriculaFromRecord(raw: Record<string, unknown>, fallbackEmail?: string, role?: UserRole, uid?: string): string {
+  if (typeof raw.matricula === 'string' && raw.matricula.trim()) {
+    return raw.matricula.trim().toUpperCase();
   }
-
-  const uid = sanitizeId(fbUser.uid);
-  const email = (fbUser.email || '').trim().toLowerCase();
-  const displayName = (fbUser.displayName || email.split('@')[0] || 'Usuário').trim();
-  const isBootstrappedEmail = Boolean(fbUser.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL);
-
-  const userRef = doc(db, 'users', uid);
-  const adminRef = doc(db, 'admins', uid);
-
-  const [userSnap, adminSnap] = await Promise.all([
-    getDoc(userRef).catch(() => null),
-    getDoc(adminRef).catch(() => null),
-  ]);
-
-  if (isBootstrappedEmail && !adminSnap?.exists()) {
-    await setDoc(adminRef, {
-      uid,
-      email,
-      createdAt: serverTimestamp(),
-    }).catch(() => undefined);
+  if (typeof raw.driverCode === 'string' && raw.driverCode.trim()) {
+    return raw.driverCode.trim().toUpperCase();
   }
+  if (fallbackEmail && fallbackEmail.endsWith('@acesso.paubrasil.local')) {
+    return fallbackEmail.split('@')[0].toUpperCase();
+  }
+  if (role === 'ADMINISTRADOR') return 'ADM01';
+  return (uid || String(raw.uid || raw.id || '')).slice(0, 8).toUpperCase();
+}
 
-  const isAdminMarker = Boolean(isBootstrappedEmail || adminSnap?.exists());
-  const nowIso = new Date().toISOString();
-
-  if (userSnap?.exists()) {
-    const raw = userSnap.data() as Record<string, unknown>;
-    const active = raw.active !== false;
-    const blocked = Boolean(raw.blocked);
-    if (!active || blocked) {
-      throw new Error('Usuário desativado ou bloqueado. Contate o administrador.');
+export async function getBootstrapStatus(): Promise<{ bootstrapped: boolean }> {
+  try {
+    const snap = await getDoc(doc(db, 'system', 'bootstrap'));
+    if (snap.exists() && snap.data()?.bootstrapped === true) {
+      return { bootstrapped: true };
     }
+    // Also check if any admin user exists in users collection
+    const qAdmin = query(collection(db, 'users'), where('role', '==', 'ADMINISTRADOR'));
+    const adminDocs = await getDocs(qAdmin).catch(() => null);
+    if (adminDocs && !adminDocs.empty) {
+      return { bootstrapped: true };
+    }
+    return { bootstrapped: false };
+  } catch {
+    return { bootstrapped: true };
+  }
+}
 
-    const role = (isAdminMarker ? 'ADMINISTRADOR' : (String(raw.role || 'CONSULTA') as UserRole));
-    const account: UserAccount = {
-      id: uid,
-      firebaseUid: uid,
-      matricula: String(raw.driverCode || (role === 'ADMINISTRADOR' ? 'ADM01' : uid.slice(0, 8).toUpperCase())),
-      name: String(raw.name || displayName),
-      email: String(raw.email || email),
-      role,
-      driverId: typeof raw.driverId === 'string' ? raw.driverId : undefined,
-      driverCode: typeof raw.driverCode === 'string' ? raw.driverCode : undefined,
-      avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : undefined,
-      authProvider: 'firebase',
-      active: true,
-      blocked: false,
-      createdAt: toIso(raw.createdAt, nowIso),
-      lastLoginAt: nowIso,
-    };
-    activeStandaloneUser = account;
-    return { token: await fbUser.getIdToken(), user: account };
+export async function resolveStandaloneFirebaseSession(): Promise<AuthSessionResponse> {
+  const current = getStandaloneActiveUser();
+  if (!current) {
+    throw new Error('Sessão não encontrada. Faça login com sua Matrícula e Senha.');
   }
 
-  if (isAdminMarker) {
-    const account: UserAccount = {
-      id: uid,
-      firebaseUid: uid,
-      matricula: 'ADM01',
-      name: displayName,
-      funcao: 'Administrador',
-      email,
-      role: 'ADMINISTRADOR',
-      authProvider: 'firebase',
-      active: true,
-      blocked: false,
-      createdAt: nowIso,
-      lastLoginAt: nowIso,
-    };
-    await setDoc(userRef, {
-      uid,
-      name: account.name.slice(0, 120),
-      email: email.slice(0, 160),
-      role: 'ADMINISTRADOR',
-      active: true,
-      blocked: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }).catch(() => undefined);
-    activeStandaloneUser = account;
-    return { token: await fbUser.getIdToken(), user: account };
+  try {
+    const userSnap = await getDoc(doc(db, 'users', current.id)).catch(() => null);
+    if (userSnap && userSnap.exists()) {
+      const raw = userSnap.data() as Record<string, unknown>;
+      if (raw.active === false || raw.blocked === true) {
+        setStandaloneActiveUser(null);
+        throw new Error('Usuário desativado ou bloqueado. Contate o administrador.');
+      }
+      const role = (raw.role as UserRole) || current.role;
+      const matricula = extractMatriculaFromRecord(raw, typeof raw.email === 'string' ? raw.email : undefined, role, current.id);
+      const updated: UserAccount = {
+        ...current,
+        name: String(raw.name || current.name),
+        funcao: typeof raw.funcao === 'string' ? raw.funcao : current.funcao,
+        email: toPublicEmail(raw.email) ?? current.email,
+        role,
+        matricula,
+        driverId: typeof raw.driverId === 'string' ? raw.driverId : current.driverId,
+        driverCode: typeof raw.driverCode === 'string' ? raw.driverCode : current.driverCode,
+        avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : current.avatarUrl,
+        active: true,
+        blocked: false,
+      };
+      setStandaloneActiveUser(updated);
+      return { token: `session-${updated.id}`, user: updated };
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('desativado')) {
+      throw err;
+    }
   }
 
-  throw new Error(
-    'Este e-mail ainda não foi cadastrado na plataforma. Peça ao administrador para adicionar seu usuário em Configurações.'
-  );
+  return { token: `session-${current.id}`, user: current };
 }
 
 function requireStandaloneUser(): { user: UserAccount; uid: string } {
-  const fbUser = auth.currentUser;
-  if (!activeStandaloneUser || !fbUser) {
+  const user = getStandaloneActiveUser();
+  if (!user) {
     throw new Error('Sessão expirada. Faça login novamente.');
   }
-  return { user: activeStandaloneUser, uid: sanitizeId(fbUser.uid) };
+  return { user, uid: user.id };
 }
 
 function requireStaffWriter(): { user: UserAccount; uid: string } {
@@ -344,8 +363,7 @@ async function appendStandaloneAuditLog(params: {
   entityId: string;
   summary: string;
 }): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser) return;
+  const user = getStandaloneActiveUser();
   const logId = makeId('log');
   await setDoc(doc(db, 'auditLogs', logId), {
     id: logId,
@@ -353,7 +371,8 @@ async function appendStandaloneAuditLog(params: {
     entityType: params.entityType.slice(0, 40),
     entityId: params.entityId.slice(0, 128),
     summary: params.summary.slice(0, 600),
-    performedBy: sanitizeId(fbUser.uid),
+    performedBy: user?.id || 'sistema',
+    performedByName: user?.name || 'Sistema',
     createdAt: serverTimestamp(),
   }).catch(() => undefined);
 }
@@ -532,27 +551,173 @@ async function getSnapshot(): Promise<OperationalDataResponse> {
   return await firebaseAdapter.getData();
 }
 
-function resolveLoginEmail(identifier: string): string {
-  const trimmed = identifier.trim();
-  if (trimmed.includes('@')) {
-    return trimmed.toLowerCase();
-  }
-  const cleanMatricula = trimmed.toLowerCase().replace(/[^a-z0-9._-]/g, '');
-  if (!cleanMatricula) {
-    throw new Error('Informe um e-mail válido ou matrícula cadastrada.');
-  }
-  return `${cleanMatricula}@acesso.paubrasil.local`;
-}
-
 export const firebaseAdapter = {
-  async login(payload: { matricula: string; password: string }): Promise<AuthSessionResponse> {
-    const email = resolveLoginEmail(payload.matricula);
-    await signInWithFirebaseEmail(email, payload.password);
-    return await resolveStandaloneFirebaseSession();
+  async bootstrapAdmin(payload: {
+    matricula: string;
+    name: string;
+    password: string;
+  }): Promise<AuthSessionResponse> {
+    const name = payload.name.trim();
+    if (name.length < 2) {
+      throw new Error('Informe o nome completo do administrador.');
+    }
+    if (payload.password.length < 6) {
+      throw new Error('A senha deve possuir no mínimo 6 caracteres.');
+    }
+    const normalizedMatricula = normalizeMatricula(payload.matricula);
+    if (!normalizedMatricula) {
+      throw new Error('Informe a matrícula do administrador.');
+    }
+
+    const bootstrapRef = doc(db, 'system', 'bootstrap');
+    const existingBootstrap = await getDoc(bootstrapRef).catch(() => null);
+    if (existingBootstrap?.exists() && existingBootstrap.data()?.bootstrapped === true) {
+      throw new Error('A plataforma já foi inicializada. Faça login com sua Matrícula e Senha.');
+    }
+
+    const uid = sanitizeId(`usr_${normalizedMatricula.toLowerCase()}`);
+    const pHash = await hashPassword(payload.password);
+    const nowIso = new Date().toISOString();
+
+    const batch = writeBatch(db);
+    batch.set(bootstrapRef, {
+      bootstrapped: true,
+      adminUid: uid,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'admins', uid), {
+      uid,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'users', uid), {
+      uid,
+      ownerUid: uid,
+      matricula: normalizedMatricula,
+      driverCode: normalizedMatricula,
+      name: name.slice(0, 120),
+      funcao: 'Administrador',
+      role: 'ADMINISTRADOR',
+      password: payload.password,
+      passwordHash: pHash,
+      active: true,
+      blocked: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    const account: UserAccount = {
+      id: uid,
+      firebaseUid: uid,
+      matricula: normalizedMatricula,
+      name,
+      funcao: 'Administrador',
+      role: 'ADMINISTRADOR',
+      driverCode: normalizedMatricula,
+      authProvider: 'firebase',
+      active: true,
+      blocked: false,
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
+    };
+    setStandaloneActiveUser(account);
+    return { token: `session-${uid}`, user: account };
   },
 
-  async firebaseLogin(_idToken: string): Promise<AuthSessionResponse> {
-    return await resolveStandaloneFirebaseSession();
+  async login(payload: { matricula: string; password: string }): Promise<AuthSessionResponse> {
+    const normalizedMatricula = normalizeMatricula(payload.matricula);
+    if (!normalizedMatricula) {
+      throw new Error('Informe sua Matrícula.');
+    }
+    if (!payload.password) {
+      throw new Error('Informe sua Senha.');
+    }
+
+    // Direct Firestore lookup by matricula, driverCode, or doc ID
+    let foundDoc: { id: string; data: Record<string, unknown> } | null = null;
+
+    // 1. Try query where matricula == normalizedMatricula
+    const qMatricula = query(collection(db, 'users'), where('matricula', '==', normalizedMatricula));
+    const snapMatricula = await getDocs(qMatricula).catch(() => null);
+    if (snapMatricula && !snapMatricula.empty) {
+      const d = snapMatricula.docs[0];
+      foundDoc = { id: d.id, data: d.data() as Record<string, unknown> };
+    }
+
+    // 2. Try query where driverCode == normalizedMatricula
+    if (!foundDoc) {
+      const qCode = query(collection(db, 'users'), where('driverCode', '==', normalizedMatricula));
+      const snapCode = await getDocs(qCode).catch(() => null);
+      if (snapCode && !snapCode.empty) {
+        const d = snapCode.docs[0];
+        foundDoc = { id: d.id, data: d.data() as Record<string, unknown> };
+      }
+    }
+
+    // 3. Try direct doc by ID or usr_<matricula>
+    if (!foundDoc) {
+      const directId = sanitizeId(`usr_${normalizedMatricula.toLowerCase()}`);
+      const directSnap = await getDoc(doc(db, 'users', directId)).catch(() => null);
+      if (directSnap && directSnap.exists()) {
+        foundDoc = { id: directSnap.id, data: directSnap.data() as Record<string, unknown> };
+      }
+    }
+
+    // 4. Try scanning all users in case of case-insensitive match or custom ID
+    if (!foundDoc) {
+      const allUsersSnap = await getDocs(collection(db, 'users')).catch(() => null);
+      if (allUsersSnap && !allUsersSnap.empty) {
+        const match = allUsersSnap.docs.find((d) => {
+          const raw = d.data();
+          const m = String(raw.matricula || raw.driverCode || d.id).toUpperCase();
+          return m === normalizedMatricula;
+        });
+        if (match) {
+          foundDoc = { id: match.id, data: match.data() as Record<string, unknown> };
+        }
+      }
+    }
+
+    if (!foundDoc) {
+      throw new Error('Matrícula ou senha incorreta.');
+    }
+
+    const raw = foundDoc.data;
+    const pHash = await hashPassword(payload.password);
+    const passwordMatches =
+      (typeof raw.password === 'string' && raw.password === payload.password) ||
+      (typeof raw.passwordHash === 'string' && raw.passwordHash === pHash);
+
+    if (!passwordMatches) {
+      throw new Error('Matrícula ou senha incorreta.');
+    }
+
+    if (raw.active === false || raw.blocked === true) {
+      throw new Error('Usuário desativado ou bloqueado. Contate o administrador.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const role = (raw.role as UserRole) || 'CONSULTA';
+    const account: UserAccount = {
+      id: foundDoc.id,
+      firebaseUid: foundDoc.id,
+      matricula: String(raw.matricula || raw.driverCode || normalizedMatricula),
+      name: String(raw.name || 'Usuário'),
+      funcao: typeof raw.funcao === 'string' ? raw.funcao : undefined,
+      email: typeof raw.email === 'string' ? raw.email : undefined,
+      role,
+      driverId: typeof raw.driverId === 'string' ? raw.driverId : undefined,
+      driverCode: typeof raw.driverCode === 'string' ? raw.driverCode : normalizedMatricula,
+      avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : undefined,
+      authProvider: 'firebase',
+      active: true,
+      blocked: false,
+      createdAt: toIso(raw.createdAt, nowIso),
+      lastLoginAt: nowIso,
+    };
+
+    setStandaloneActiveUser(account);
+    return { token: `session-${foundDoc.id}`, user: account };
   },
 
   async getMe(): Promise<{ user: UserAccount }> {
@@ -562,56 +727,29 @@ export const firebaseAdapter = {
 
   async getData(): Promise<OperationalDataResponse> {
     const { user, uid } = requireStandaloneUser();
-    const isBootstrappedEmail =
-      Boolean(auth.currentUser?.emailVerified) &&
-      (auth.currentUser?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+    const isFullAdmin = user.role === 'ADMINISTRADOR';
     const isDriver = user.role === 'MOTORISTA';
 
-    const factoriesQ = isBootstrappedEmail
-      ? collection(db, 'factories')
-      : query(collection(db, 'factories'), where('status', 'in', ['ATIVO', 'INATIVO']));
-
-    const vehiclesQ = isBootstrappedEmail
-      ? collection(db, 'vehicles')
-      : query(collection(db, 'vehicles'), where('status', 'in', ['ATIVO', 'INATIVO']));
-
-    const driversQ = isBootstrappedEmail
-      ? collection(db, 'drivers')
-      : query(collection(db, 'drivers'), where('uid', '==', uid));
-
-    const tripsQ = isBootstrappedEmail
-      ? collection(db, 'trips')
-      : isDriver
+    const factoriesQ = collection(db, 'factories');
+    const vehiclesQ = collection(db, 'vehicles');
+    const driversQ = collection(db, 'drivers');
+    const tripsQ = isDriver
       ? query(collection(db, 'trips'), where('driverUid', '==', uid))
-      : query(collection(db, 'trips'), where('ownerUid', '==', uid));
-
-    const timeOffsQ = isBootstrappedEmail
-      ? collection(db, 'timeOffs')
-      : query(collection(db, 'timeOffs'), where('driverUid', '==', uid));
-
-    const occurrencesQ = isBootstrappedEmail
-      ? collection(db, 'occurrences')
-      : query(collection(db, 'occurrences'), where('ownerUid', '==', uid));
-
-    const mileageQ = isBootstrappedEmail
-      ? collection(db, 'mileageLogs')
-      : isDriver
+      : collection(db, 'trips');
+    const timeOffsQ = isDriver
+      ? query(collection(db, 'timeOffs'), where('driverUid', '==', uid))
+      : collection(db, 'timeOffs');
+    const occurrencesQ = collection(db, 'occurrences');
+    const mileageQ = isDriver
       ? query(collection(db, 'mileageLogs'), where('driverUid', '==', uid))
-      : query(collection(db, 'mileageLogs'), where('ownerUid', '==', uid));
-
-    const mealsQ = isBootstrappedEmail
-      ? collection(db, 'mealExpenses')
-      : isDriver
+      : collection(db, 'mileageLogs');
+    const mealsQ = isDriver
       ? query(collection(db, 'mealExpenses'), where('driverUid', '==', uid))
-      : query(collection(db, 'mealExpenses'), where('ownerUid', '==', uid));
-
-    const goalsQ = isBootstrappedEmail
-      ? collection(db, 'goals')
-      : query(collection(db, 'goals'), where('scope', 'in', ['MOTORISTA', 'FABRICA']));
-
-    const importsQ = isBootstrappedEmail
-      ? collection(db, 'importBatches')
-      : query(collection(db, 'importBatches'), where('importedBy', '==', uid));
+      : collection(db, 'mealExpenses');
+    const goalsQ = collection(db, 'goals');
+    const importsQ = collection(db, 'importBatches');
+    const auditLogsQ = collection(db, 'auditLogs');
+    const usersQ = collection(db, 'users');
 
     const [
       rawFactories,
@@ -638,8 +776,8 @@ export const firebaseAdapter = {
       safeGetDocs(mealsQ, 'mealExpenses'),
       safeGetDocs(goalsQ, 'goals'),
       isDriver ? Promise.resolve([]) : safeGetDocs(importsQ, 'importBatches'),
-      isBootstrappedEmail ? safeGetDocs(collection(db, 'auditLogs'), 'auditLogs') : Promise.resolve([]),
-      isBootstrappedEmail ? safeGetDocs(collection(db, 'users'), 'users') : Promise.resolve([]),
+      isFullAdmin ? safeGetDocs(auditLogsQ, 'auditLogs') : Promise.resolve([]),
+      isFullAdmin ? safeGetDocs(usersQ, 'users') : Promise.resolve([]),
       getDoc(doc(db, 'settings', 'global')).catch(() => null),
     ]);
 
@@ -805,21 +943,26 @@ export const firebaseAdapter = {
       }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-    const users: UserAccount[] = rawUsers.map((raw) => ({
-      id: String(raw.uid || raw.id),
-      firebaseUid: String(raw.uid || raw.id),
-      matricula: String(raw.driverCode || String(raw.uid || raw.id).slice(0, 8).toUpperCase()),
-      name: String(raw.name || ''),
-      email: typeof raw.email === 'string' ? raw.email : undefined,
-      role: (raw.role as UserRole) || 'CONSULTA',
-      driverId: typeof raw.driverId === 'string' ? raw.driverId : undefined,
-      driverCode: typeof raw.driverCode === 'string' ? raw.driverCode : undefined,
-      avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : undefined,
-      authProvider: 'firebase',
-      active: raw.active !== false,
-      blocked: Boolean(raw.blocked),
-      createdAt: toIso(raw.createdAt),
-    }));
+    const users: UserAccount[] = rawUsers.map((raw) => {
+      const role = (raw.role as UserRole) || 'CONSULTA';
+      const rawId = String(raw.uid || raw.id);
+      const rawEmail = typeof raw.email === 'string' ? raw.email : undefined;
+      return {
+        id: rawId,
+        firebaseUid: rawId,
+        matricula: extractMatriculaFromRecord(raw, rawEmail, role, rawId),
+        name: String(raw.name || ''),
+        email: toPublicEmail(rawEmail),
+        role,
+        driverId: typeof raw.driverId === 'string' ? raw.driverId : undefined,
+        driverCode: typeof raw.driverCode === 'string' ? raw.driverCode : undefined,
+        avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : undefined,
+        authProvider: 'firebase',
+        active: raw.active !== false,
+        blocked: Boolean(raw.blocked),
+        createdAt: toIso(raw.createdAt),
+      };
+    });
 
     const remoteSettings = settingsSnap?.exists() ? (settingsSnap.data() as Record<string, unknown>) : {};
     const extSettings = loadExtendedSettings();
@@ -941,7 +1084,7 @@ export const firebaseAdapter = {
     notes?: string;
     avatarUrl?: string;
   }): Promise<Driver> {
-    requireAdmin();
+    const { uid: adminUid } = requireAdmin();
     const code = payload.code.trim().toUpperCase().slice(0, 30);
     const id = sanitizeId(`drv-${code}`);
     const now = new Date().toISOString();
@@ -958,6 +1101,7 @@ export const firebaseAdapter = {
     };
     const fsDoc: Record<string, unknown> = {
       id,
+      ownerUid: adminUid,
       code: driver.code,
       name: driver.name,
       status: driver.status,
@@ -1828,76 +1972,77 @@ export const firebaseAdapter = {
     driverId?: string;
     avatarUrl?: string;
   }): Promise<UserAccount> {
-    requireAdmin();
-    const rawEmail = (payload.email || '').trim().toLowerCase();
-    const email = rawEmail && rawEmail.includes('@') ? rawEmail : resolveLoginEmail(payload.matricula);
-
-    const secName = `user-create-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const secApp = initializeApp(firebaseConfig, secName);
-    const secAuth = getAuth(secApp);
-
-    try {
-      await setPersistence(secAuth, inMemoryPersistence);
-      let cred;
-      try {
-        cred = await createUserWithEmailAndPassword(secAuth, email, payload.password);
-      } catch (authErr) {
-        throw new Error(mapFirebaseAuthError(authErr).message);
-      }
-      await updateProfile(cred.user, { displayName: payload.name.trim().slice(0, 120) });
-      const uid = sanitizeId(cred.user.uid);
-      const now = new Date().toISOString();
-
-      const fsUser: Record<string, unknown> = {
-        uid,
-        name: payload.name.trim().slice(0, 120),
-        email: email.slice(0, 160),
-        role: payload.role,
-        active: true,
-        blocked: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (payload.driverId) fsUser.driverId = sanitizeId(payload.driverId);
-      if (payload.matricula) fsUser.driverCode = payload.matricula.trim().toUpperCase().slice(0, 40);
-      if (payload.avatarUrl) fsUser.avatarUrl = payload.avatarUrl.slice(0, 700000);
-
-      await setDoc(doc(db, 'users', uid), fsUser);
-
-      if (payload.role === 'ADMINISTRADOR') {
-        await setDoc(doc(db, 'admins', uid), {
-          uid,
-          email: email.slice(0, 160),
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      if (payload.driverId) {
-        await updateDoc(doc(db, 'drivers', sanitizeId(payload.driverId)), {
-          uid,
-          email: email.slice(0, 160),
-          updatedAt: serverTimestamp(),
-        }).catch(() => undefined);
-      }
-
-      cachedStandaloneData = null;
-      return {
-        id: uid,
-        firebaseUid: uid,
-        matricula: payload.matricula.trim().toUpperCase(),
-        name: payload.name.trim(),
-        email,
-        role: payload.role,
-        driverId: payload.driverId,
-        driverCode: payload.matricula.trim().toUpperCase(),
-        authProvider: 'firebase',
-        active: true,
-        createdAt: now,
-      };
-    } finally {
-      await signOut(secAuth).catch(() => undefined);
-      await deleteApp(secApp).catch(() => undefined);
+    const { uid: adminUid } = requireAdmin();
+    const normalizedMatricula = normalizeMatricula(payload.matricula);
+    if (!normalizedMatricula) {
+      throw new Error('A matrícula é obrigatória para criar o acesso.');
     }
+    if (!payload.password || payload.password.length < 6) {
+      throw new Error('A senha deve possuir no mínimo 6 caracteres.');
+    }
+
+    // Check duplicate matrícula in Firestore
+    const qMatricula = query(collection(db, 'users'), where('matricula', '==', normalizedMatricula));
+    const existing = await getDocs(qMatricula).catch(() => null);
+    if (existing && !existing.empty) {
+      throw new Error('Esta matrícula já está cadastrada no sistema.');
+    }
+
+    const uid = sanitizeId(`usr_${normalizedMatricula.toLowerCase()}_${Date.now().toString(36)}`);
+    const pHash = await hashPassword(payload.password);
+    const now = new Date().toISOString();
+
+    const fsUser: Record<string, unknown> = {
+      uid,
+      ownerUid: adminUid,
+      matricula: normalizedMatricula,
+      driverCode: normalizedMatricula,
+      name: payload.name.trim().slice(0, 120),
+      role: payload.role,
+      password: payload.password,
+      passwordHash: pHash,
+      active: true,
+      blocked: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (payload.funcao) fsUser.funcao = payload.funcao.trim().slice(0, 120);
+    if (payload.email) fsUser.email = payload.email.trim().slice(0, 160);
+    if (payload.driverId) fsUser.driverId = sanitizeId(payload.driverId);
+    if (payload.avatarUrl) fsUser.avatarUrl = payload.avatarUrl.slice(0, 700000);
+
+    await setDoc(doc(db, 'users', uid), fsUser);
+
+    if (payload.role === 'ADMINISTRADOR') {
+      await setDoc(doc(db, 'admins', uid), {
+        uid,
+        createdAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
+
+    if (payload.driverId) {
+      await updateDoc(doc(db, 'drivers', sanitizeId(payload.driverId)), {
+        uid,
+        ownerUid: adminUid,
+        driverCode: normalizedMatricula,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
+
+    cachedStandaloneData = null;
+    return {
+      id: uid,
+      firebaseUid: uid,
+      matricula: normalizedMatricula,
+      name: payload.name.trim(),
+      funcao: payload.funcao,
+      role: payload.role,
+      driverId: payload.driverId,
+      driverCode: normalizedMatricula,
+      authProvider: 'firebase',
+      active: true,
+      createdAt: now,
+    };
   },
 
   async updateUser(
@@ -1926,16 +2071,30 @@ export const firebaseAdapter = {
       active: payload.active ?? raw.active !== false,
       updatedAt: serverTimestamp(),
     };
-    if (payload.driverId) patch.driverId = sanitizeId(payload.driverId);
-    if (payload.matricula) patch.driverCode = payload.matricula.trim().toUpperCase().slice(0, 40);
+    if (payload.funcao !== undefined) patch.funcao = payload.funcao.trim().slice(0, 120);
+    if (payload.email !== undefined) patch.email = payload.email.trim().slice(0, 160);
+    if (payload.driverId !== undefined) patch.driverId = sanitizeId(payload.driverId);
+    if (payload.matricula) {
+      const norm = payload.matricula.trim().toUpperCase().slice(0, 40);
+      patch.matricula = norm;
+      patch.driverCode = norm;
+    }
+    if (payload.password && payload.password.length >= 6) {
+      patch.password = payload.password;
+      patch.passwordHash = await hashPassword(payload.password);
+    }
+    if (payload.avatarUrl !== undefined) {
+      patch.avatarUrl = payload.avatarUrl ? payload.avatarUrl.slice(0, 700000) : null;
+    }
     await updateDoc(userRef, patch);
     cachedStandaloneData = null;
     return {
       id: uid,
       firebaseUid: uid,
-      matricula: String(patch.driverCode || raw.driverCode || uid.slice(0, 8)),
+      matricula: String(patch.matricula || raw.matricula || raw.driverCode || uid.slice(0, 8)),
       name: String(patch.name),
-      email: typeof raw.email === 'string' ? raw.email : undefined,
+      funcao: typeof patch.funcao === 'string' ? patch.funcao : (raw.funcao as string | undefined),
+      email: typeof patch.email === 'string' ? patch.email : (raw.email as string | undefined),
       role: patch.role as UserRole,
       driverId: typeof patch.driverId === 'string' ? patch.driverId : (raw.driverId as string | undefined),
       active: Boolean(patch.active),
@@ -1947,10 +2106,12 @@ export const firebaseAdapter = {
   async deleteUser(id: string): Promise<{ ok: boolean; id: string }> {
     requireAdmin();
     const uid = sanitizeId(id);
-    await updateDoc(doc(db, 'users', uid), {
-      active: false,
-      blocked: true,
-      updatedAt: serverTimestamp(),
+    await deleteDoc(doc(db, 'users', uid)).catch(async () => {
+      await updateDoc(doc(db, 'users', uid), {
+        active: false,
+        blocked: true,
+        updatedAt: serverTimestamp(),
+      });
     });
     cachedStandaloneData = null;
     return { ok: true, id: uid };
