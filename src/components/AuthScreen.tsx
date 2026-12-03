@@ -3,7 +3,10 @@ import type { FormEvent } from 'react';
 import { motion } from 'motion/react';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
-import { sendFirebasePasswordReset, signInWithGoogle } from '../lib/firebase.ts';
+import {
+  sendFirebasePasswordReset,
+  signInWithGoogle,
+} from '../lib/firebase.ts';
 import { api, setAuthToken } from '../services/api.ts';
 import { syncFirebaseUserProfile } from '../services/firestoreSync.ts';
 import type { UserAccount } from '../types.ts';
@@ -34,6 +37,7 @@ export function AuthScreen({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setResetNotice(null);
     setLoading(true);
     try {
       const res = bootstrapped
@@ -81,8 +85,26 @@ export function AuthScreen({
     }
   }
 
+  const googleButton = (
+    <button
+      type="button"
+      disabled={loading || googleLoading}
+      onClick={handleGoogleLogin}
+      className={
+        standaloneFirebase
+          ? 'w-full px-4 py-3 text-sm font-semibold text-white bg-gradient-to-r from-[#1D4ED8] to-[#06B6D4] hover:from-[#2563EB] hover:to-[#22D3EE] rounded-xl shadow-lg shadow-blue-950/50 flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-50'
+          : 'w-full px-4 py-2.5 text-xs font-semibold text-slate-100 bg-[#08132B] hover:bg-blue-500/15 border border-blue-500/30 rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50'
+      }
+    >
+      <span className="h-5 w-5 rounded-full bg-white text-[#1D4ED8] font-extrabold text-[11px] flex items-center justify-center shrink-0">
+        G
+      </span>
+      {googleLoading ? 'Conectando ao Google...' : 'Entrar com Google'}
+    </button>
+  );
+
   return (
-    <div className="min-h-screen app-workspace-canvas relative flex flex-col justify-center items-center px-4 py-12 overflow-hidden">
+    <div className="min-h-screen app-workspace-canvas relative flex flex-col justify-center items-center px-4 py-8 overflow-hidden">
       <div
         className="pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 h-80 w-[680px] rounded-full bg-blue-600/15 blur-3xl"
         aria-hidden="true"
@@ -94,7 +116,7 @@ export function AuthScreen({
         transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
         className="relative z-10 w-full max-w-md"
       >
-        <div className="flex items-center gap-3.5 mb-7 text-white">
+        <div className="flex items-center gap-3.5 mb-5 text-white">
           <BrandLogo size="lg" />
           <div>
             <h1 className="text-xl font-bold tracking-tight text-white">
@@ -106,8 +128,8 @@ export function AuthScreen({
           </div>
         </div>
 
-        <div className="rounded-2xl surface-card p-7 sm:p-8">
-          <div className="flex items-center gap-2.5 mb-2">
+        <div className="rounded-2xl surface-card p-6 sm:p-7">
+          <div className="flex items-center gap-2.5 mb-1.5">
             {bootstrapped ? (
               <Lock className="h-4 w-4 text-cyan-400 shrink-0" />
             ) : (
@@ -118,9 +140,9 @@ export function AuthScreen({
             </h2>
           </div>
 
-          <p className="text-sm text-slate-300 mb-6 leading-relaxed">
+          <p className="text-sm text-slate-300 mb-5 leading-relaxed">
             {standaloneFirebase
-              ? 'Entre com sua conta Google ou informe seu E-mail e Senha cadastrados no Firebase.'
+              ? 'Entre com sua conta Google autorizada ou informe seu E-mail / Matrícula e Senha cadastrados.'
               : bootstrapped
               ? 'Informe sua Matrícula e Senha para acessar o painel ou o aplicativo.'
               : 'Defina a Matrícula e a senha do administrador principal para inicializar a plataforma.'}
@@ -129,7 +151,7 @@ export function AuthScreen({
           {resetNotice && (
             <div
               role="status"
-              className="mb-5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3.5 py-2.5 text-sm text-emerald-200"
+              className="mb-4 rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3.5 py-2.5 text-sm text-emerald-200"
             >
               {resetNotice}
             </div>
@@ -138,13 +160,27 @@ export function AuthScreen({
           {error && (
             <div
               role="alert"
-              className="mb-5 rounded-xl bg-rose-500/15 border border-rose-400/35 px-3.5 py-2.5 text-sm text-rose-200"
+              className="mb-4 rounded-xl bg-rose-500/15 border border-rose-400/35 px-3.5 py-2.5 text-sm text-rose-200"
             >
               {error}
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          {bootstrapped && standaloneFirebase && (
+            <div className="mb-4 space-y-3.5">
+              {googleButton}
+
+              <div className="flex items-center gap-3">
+                <span className="h-px flex-1 bg-blue-500/20" />
+                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                  ou E-mail / Matrícula
+                </span>
+                <span className="h-px flex-1 bg-blue-500/20" />
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-3.5">
             {!bootstrapped && (
               <>
                 <div>
@@ -188,9 +224,9 @@ export function AuthScreen({
                 value={matricula}
                 onChange={(e) => {
                   const val = e.target.value;
-                  setMatricula(standaloneFirebase || val.includes('@') ? val : val.toUpperCase());
+                  setMatricula(val.includes('@') ? val : val.toUpperCase());
                 }}
-                placeholder={standaloneFirebase ? 'nome@empresa.com.br' : 'Ex.: ADM01 ou 9013'}
+                placeholder={standaloneFirebase ? 'Ex.: nome@empresa.com.br ou G1073' : 'Ex.: ADM01 ou 9013'}
                 autoComplete="username"
                 className="w-full rounded-xl bg-[#060E23] border border-blue-500/25 px-3.5 py-2.5 text-sm font-mono text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
               />
@@ -233,29 +269,23 @@ export function AuthScreen({
             <button
               type="submit"
               disabled={loading || googleLoading}
-              className="w-full mt-2 px-4 py-3 text-sm font-semibold text-white bg-gradient-to-r from-[#1D4ED8] to-[#06B6D4] hover:from-[#2563EB] hover:to-[#22D3EE] disabled:opacity-50 rounded-xl shadow-lg shadow-blue-950/50 transition-all cursor-pointer"
+              className={
+                standaloneFirebase
+                  ? 'w-full mt-1 px-4 py-2.5 text-xs font-semibold text-slate-100 bg-[#08132B] hover:bg-blue-500/15 border border-blue-500/30 disabled:opacity-50 rounded-xl transition-colors cursor-pointer'
+                  : 'w-full mt-1 px-4 py-3 text-sm font-semibold text-white bg-gradient-to-r from-[#1D4ED8] to-[#06B6D4] hover:from-[#2563EB] hover:to-[#22D3EE] disabled:opacity-50 rounded-xl shadow-lg shadow-blue-950/50 transition-all cursor-pointer'
+              }
             >
               {loading
                 ? 'Processando...'
                 : bootstrapped
-                ? 'Entrar na Plataforma'
+                ? 'Entrar com E-mail ou Matrícula'
                 : 'Criar Administrador e Acessar'}
             </button>
           </form>
 
           {bootstrapped && (
-            <div className="mt-4 pt-4 border-t border-blue-500/15 space-y-3">
-              <button
-                type="button"
-                disabled={loading || googleLoading}
-                onClick={handleGoogleLogin}
-                className="w-full px-4 py-2.5 text-xs font-semibold text-slate-100 bg-[#08132B] hover:bg-blue-500/15 border border-blue-500/30 rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <span className="h-4 w-4 rounded-full bg-white text-[#1D4ED8] font-extrabold text-[10px] flex items-center justify-center">
-                  G
-                </span>
-                {googleLoading ? 'Conectando ao Google...' : 'Entrar com Google'}
-              </button>
+            <div className="mt-4 pt-3.5 border-t border-blue-500/15 space-y-3">
+              {!standaloneFirebase && googleButton}
               {standaloneFirebase && (
                 <button
                   type="button"

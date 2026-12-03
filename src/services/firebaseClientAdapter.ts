@@ -27,6 +27,7 @@ import { INITIAL_SETTINGS } from '../constants/defaultSettings.ts';
 import {
   auth,
   db,
+  mapFirebaseAuthError,
   signInWithFirebaseEmail,
   storage,
 } from '../lib/firebase.ts';
@@ -531,15 +532,22 @@ async function getSnapshot(): Promise<OperationalDataResponse> {
   return await firebaseAdapter.getData();
 }
 
+function resolveLoginEmail(identifier: string): string {
+  const trimmed = identifier.trim();
+  if (trimmed.includes('@')) {
+    return trimmed.toLowerCase();
+  }
+  const cleanMatricula = trimmed.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  if (!cleanMatricula) {
+    throw new Error('Informe um e-mail válido ou matrícula cadastrada.');
+  }
+  return `${cleanMatricula}@acesso.paubrasil.local`;
+}
+
 export const firebaseAdapter = {
   async login(payload: { matricula: string; password: string }): Promise<AuthSessionResponse> {
-    const identifier = payload.matricula.trim();
-    if (!identifier.includes('@')) {
-      throw new Error(
-        'No acesso publicado via Firebase, informe o e-mail completo cadastrado ou clique em "Entrar com Google".'
-      );
-    }
-    await signInWithFirebaseEmail(identifier.toLowerCase(), payload.password);
+    const email = resolveLoginEmail(payload.matricula);
+    await signInWithFirebaseEmail(email, payload.password);
     return await resolveStandaloneFirebaseSession();
   },
 
@@ -1821,10 +1829,8 @@ export const firebaseAdapter = {
     avatarUrl?: string;
   }): Promise<UserAccount> {
     requireAdmin();
-    const email = (payload.email || '').trim().toLowerCase();
-    if (!email || !email.includes('@')) {
-      throw new Error('No acesso publicado via Firebase, informe um e-mail válido para criar o login do usuário.');
-    }
+    const rawEmail = (payload.email || '').trim().toLowerCase();
+    const email = rawEmail && rawEmail.includes('@') ? rawEmail : resolveLoginEmail(payload.matricula);
 
     const secName = `user-create-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const secApp = initializeApp(firebaseConfig, secName);
@@ -1832,7 +1838,12 @@ export const firebaseAdapter = {
 
     try {
       await setPersistence(secAuth, inMemoryPersistence);
-      const cred = await createUserWithEmailAndPassword(secAuth, email, payload.password);
+      let cred;
+      try {
+        cred = await createUserWithEmailAndPassword(secAuth, email, payload.password);
+      } catch (authErr) {
+        throw new Error(mapFirebaseAuthError(authErr).message);
+      }
       await updateProfile(cred.user, { displayName: payload.name.trim().slice(0, 120) });
       const uid = sanitizeId(cred.user.uid);
       const now = new Date().toISOString();

@@ -3,10 +3,10 @@
   "appId": "1:46501289298:web:e278b2e63cfe04fe30ae8b",
   "apiKey": "AIzaSyBeuM7wtlPFdhexRItkIZDeUHjvOKNrdpI",
   "authDomain": "gestao-de-puxada-55d7e.firebaseapp.com",
-  "firestoreDatabaseId": "(default)",
+  "firestoreDatabaseId": "ai-studio-puxadapaubrasilg-502b1248-dba7-4e84-89d7-335fe88548f6",
   "storageBucket": "gestao-de-puxada-55d7e.firebasestorage.app",
   "messagingSenderId": "46501289298",
   "measurementId": "",
-  "oAuthClientId": "",
+  "oAuthClientId": "46501289298-tmo17025egf2uvrl7gbk471lpn9prg7c.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

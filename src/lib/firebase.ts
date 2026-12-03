@@ -27,10 +27,7 @@ import type { EntityStatus } from '../types.ts';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const firestoreDbId =
-  firebaseConfig.projectId === 'gestao-de-puxada-55d7e'
-    ? '(default)'
-    : firebaseConfig.firestoreDatabaseId || '(default)';
+export const firestoreDbId = firebaseConfig.firestoreDatabaseId || '(default)';
 export const db = getFirestore(app, firestoreDbId);
 export const storage = getStorage(app, firebaseConfig.storageBucket);
 export const googleProvider = new GoogleAuthProvider();
@@ -92,6 +89,9 @@ export function extractFirebaseErrorCode(error: unknown): string {
     if (typeof code === 'string' && code) return code;
   }
   const msg = error instanceof Error ? error.message : String(error ?? '');
+  if (msg.includes('CONFIGURATION_NOT_FOUND')) {
+    return 'auth/configuration-not-found';
+  }
   if (msg.includes('PASSWORD_LOGIN_DISABLED') || msg.includes('OPERATION_NOT_ALLOWED')) {
     return 'auth/operation-not-allowed';
   }
@@ -103,12 +103,19 @@ export function extractFirebaseErrorCode(error: unknown): string {
 export function mapFirebaseAuthError(error: unknown): MappedFirebaseAuthError {
   const code = extractFirebaseErrorCode(error);
   switch (code) {
+    case 'auth/configuration-not-found':
+      return {
+        code,
+        isProviderDisabled: true,
+        message:
+          'A autenticação do Firebase ainda precisa ser ativada no Console do Firebase (Authentication > Sign-in method).',
+      };
     case 'auth/operation-not-allowed':
       return {
         code,
         isProviderDisabled: true,
         message:
-          'O método de login "E-mail/senha" está desativado no Firebase Authentication deste projeto. Ative-o no Console do Firebase (Authentication > Sign-in method > E-mail/senha) para criar e autenticar contas por senha.',
+          'O login por E-mail/Matrícula e senha está desativado no Firebase deste projeto. Use "Entrar com Google" acima ou ative o provedor "E-mail/senha" no Console do Firebase (Authentication > Sign-in method).',
       };
     case 'auth/email-already-in-use':
       return {
