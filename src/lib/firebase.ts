@@ -27,8 +27,11 @@ import type { EntityStatus } from '../types.ts';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-const dbId = firebaseConfig.projectId === 'gestao-de-puxada-55d7e' ? '(default)' : (firebaseConfig.firestoreDatabaseId || '(default)');
-export const db = getFirestore(app, dbId);
+export const firestoreDbId =
+  firebaseConfig.projectId === 'gestao-de-puxada-55d7e'
+    ? '(default)'
+    : firebaseConfig.firestoreDatabaseId || '(default)';
+export const db = getFirestore(app, firestoreDbId);
 export const storage = getStorage(app, firebaseConfig.storageBucket);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -356,7 +359,7 @@ export async function provisionDriverWithFirebaseAuth(params: {
   const secondaryName = `driver-provision-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const secondaryApp = initializeApp(firebaseConfig, secondaryName);
   const secondaryAuth = getAuth(secondaryApp);
-  const secondaryDb = getFirestore(secondaryApp, firebaseConfig.firestoreDatabaseId);
+  const secondaryDb = getFirestore(secondaryApp, firestoreDbId);
 
   let createdUser: FirebaseUser | null = null;
 

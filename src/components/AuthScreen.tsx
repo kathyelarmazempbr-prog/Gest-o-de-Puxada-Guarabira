@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { motion } from 'motion/react';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
-import { signInWithGoogle } from '../lib/firebase.ts';
+import { sendFirebasePasswordReset, signInWithGoogle } from '../lib/firebase.ts';
 import { api, setAuthToken } from '../services/api.ts';
 import { syncFirebaseUserProfile } from '../services/firestoreSync.ts';
 import type { UserAccount } from '../types.ts';
@@ -11,12 +11,14 @@ import type { UserAccount } from '../types.ts';
 interface AuthScreenProps {
   bootstrapped: boolean;
   envPasscodeConfigured: boolean;
+  standaloneFirebase?: boolean;
   onAuthenticated: (user: UserAccount) => void;
 }
 
 export function AuthScreen({
   bootstrapped,
   envPasscodeConfigured,
+  standaloneFirebase = false,
   onAuthenticated,
 }: AuthScreenProps) {
   const [matricula, setMatricula] = useState('');
@@ -26,6 +28,7 @@ export function AuthScreen({
   const [passcode, setPasscode] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function handleSubmit(e: FormEvent) {
@@ -47,6 +50,7 @@ export function AuthScreen({
 
   async function handleGoogleLogin() {
     setError(null);
+    setResetNotice(null);
     setGoogleLoading(true);
     try {
       const fbAuth = await signInWithGoogle();
@@ -58,6 +62,22 @@ export function AuthScreen({
       setError(err instanceof Error ? err.message : 'Falha ao entrar com Google.');
     } finally {
       setGoogleLoading(false);
+    }
+  }
+
+  async function handleForgotPassword() {
+    setError(null);
+    setResetNotice(null);
+    const targetEmail = matricula.trim();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      setError('Informe o seu e-mail cadastrado acima para receber o link de redefinição de senha.');
+      return;
+    }
+    try {
+      await sendFirebasePasswordReset(targetEmail);
+      setResetNotice('E-mail de redefinição de senha enviado. Verifique sua caixa de entrada.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível enviar o e-mail de redefinição.');
     }
   }
 
@@ -99,10 +119,21 @@ export function AuthScreen({
           </div>
 
           <p className="text-sm text-slate-300 mb-6 leading-relaxed">
-            {bootstrapped
+            {standaloneFirebase
+              ? 'Entre com sua conta Google ou informe seu E-mail e Senha cadastrados no Firebase.'
+              : bootstrapped
               ? 'Informe sua Matrícula e Senha para acessar o painel ou o aplicativo.'
               : 'Defina a Matrícula e a senha do administrador principal para inicializar a plataforma.'}
           </p>
+
+          {resetNotice && (
+            <div
+              role="status"
+              className="mb-5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3.5 py-2.5 text-sm text-emerald-200"
+            >
+              {resetNotice}
+            </div>
+          )}
 
           {error && (
             <div
@@ -148,15 +179,18 @@ export function AuthScreen({
 
             <div>
               <label htmlFor="auth-matricula" className="block text-xs font-semibold text-slate-200 mb-1.5">
-                Matrícula *
+                {standaloneFirebase ? 'E-mail ou Matrícula *' : 'Matrícula *'}
               </label>
               <input
                 id="auth-matricula"
                 type="text"
                 required
                 value={matricula}
-                onChange={(e) => setMatricula(e.target.value.toUpperCase())}
-                placeholder="Ex.: ADM01 ou 9013"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setMatricula(standaloneFirebase || val.includes('@') ? val : val.toUpperCase());
+                }}
+                placeholder={standaloneFirebase ? 'nome@empresa.com.br' : 'Ex.: ADM01 ou 9013'}
                 autoComplete="username"
                 className="w-full rounded-xl bg-[#060E23] border border-blue-500/25 px-3.5 py-2.5 text-sm font-mono text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
               />
@@ -222,6 +256,16 @@ export function AuthScreen({
                 </span>
                 {googleLoading ? 'Conectando ao Google...' : 'Entrar com Google'}
               </button>
+              {standaloneFirebase && (
+                <button
+                  type="button"
+                  disabled={loading || googleLoading}
+                  onClick={handleForgotPassword}
+                  className="w-full text-center text-xs text-cyan-300/90 hover:text-cyan-200 underline-offset-2 hover:underline cursor-pointer"
+                >
+                  Esqueci minha senha
+                </button>
+              )}
             </div>
           )}
         </div>

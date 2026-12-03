@@ -31,7 +31,8 @@ import { AuthScreen } from './components/AuthScreen.tsx';
 import { BrandLogo } from './components/BrandLogo.tsx';
 import { PeriodFilterBar } from './components/PeriodFilterBar.tsx';
 import { TripModal } from './components/TripModal.tsx';
-import { signOutFirebase, testConnection } from './lib/firebase.ts';
+import { auth, signOutFirebase, testConnection } from './lib/firebase.ts';
+import { resolveStandaloneFirebaseSession, setStandaloneActiveUser } from './services/firebaseClientAdapter.ts';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { DriverMobileApp } from './pages/DriverMobileApp.tsx';
 import { DriverPerformancePage } from './pages/DriverPerformancePage.tsx';
@@ -100,6 +101,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [bootstrapped, setBootstrapped] = useState(true);
   const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
+  const [standaloneFirebase, setStandaloneFirebase] = useState(false);
   const [user, setUser] = useState<UserAccount | null>(null);
 
   const [data, setData] = useState<OperationalDataResponse | null>(null);
@@ -134,11 +136,26 @@ export default function App() {
     testConnection().catch(() => false);
     api
       .getAuthStatus()
-      .then((status) => {
+      .then(async (status) => {
         if (!active) return;
         setBootstrapped(status.bootstrapped);
         setEnvPasscodeConfigured(status.envPasscodeConfigured);
-        setAuthReady(true);
+        setStandaloneFirebase(Boolean(status.standaloneFirebase));
+        if (status.standaloneFirebase) {
+          try {
+            await auth.authStateReady();
+            if (auth.currentUser && active) {
+              const session = await resolveStandaloneFirebaseSession();
+              if (active) {
+                setAuthToken(session.token);
+                setUser(session.user);
+              }
+            }
+          } catch {
+            // Keep user on AuthScreen if session is not authorized
+          }
+        }
+        if (active) setAuthReady(true);
       })
       .catch(() => {
         if (active) setAuthReady(true);
@@ -188,6 +205,7 @@ export default function App() {
 
   function handleLogout() {
     setAuthToken(null);
+    setStandaloneActiveUser(null);
     setUser(null);
     setData(null);
     setWsConnected(false);
@@ -220,6 +238,7 @@ export default function App() {
       <AuthScreen
         bootstrapped={bootstrapped}
         envPasscodeConfigured={envPasscodeConfigured}
+        standaloneFirebase={standaloneFirebase}
         onAuthenticated={(authenticatedUser) => {
           setUser(authenticatedUser);
           setBootstrapped(true);

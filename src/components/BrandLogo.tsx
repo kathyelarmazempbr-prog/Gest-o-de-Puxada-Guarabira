@@ -15,7 +15,7 @@ export function BrandLogo({ size = 'md', className = '' }: BrandLogoProps) {
       className={`relative overflow-hidden bg-white ring-1 ring-blue-300/35 shadow-md shadow-blue-950/50 shrink-0 ${SIZE_CLASSES[size]} ${className}`}
     >
       <img
-        src="/assets/aistudio/Logo_Pau_brasil_fa807d51.png"
+        src={`${import.meta.env.BASE_URL}assets/aistudio/Logo_Pau_brasil_fa807d51.png`}
         alt="Logo Pau Brasil"
         className="pointer-events-none select-none absolute left-1/2 -translate-x-1/2 top-[7%] w-[172%] max-w-none h-auto"
       />
