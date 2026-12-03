@@ -29,7 +29,10 @@ import type {
 import type { ImportPreviewReport } from '../utils/logisticsModules.ts';
 import type { OfflineQueuedAction } from '../utils/offlineQueue.ts';
 import type { ScheduleConflictItem, ScheduleConflictReport } from '../utils/scheduling.ts';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { firebaseAdapter, setStandaloneActiveUser } from './firebaseClientAdapter.ts';
+
+const firebaseConfigured = Boolean(firebaseConfig?.projectId && firebaseConfig?.apiKey);
 
 export interface AuthStatusResponse {
   bootstrapped: boolean;
@@ -62,7 +65,7 @@ export interface OperationalDataResponse {
 
 // Token held strictly in JS memory (never localStorage/sessionStorage)
 let memoryToken: string | null = null;
-let standaloneFirebaseMode = false;
+let standaloneFirebaseMode = firebaseConfigured;
 
 export function isStandaloneFirebaseMode(): boolean {
   return standaloneFirebaseMode;
@@ -114,6 +117,15 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 
 export const api = {
   getAuthStatus: async (): Promise<AuthStatusResponse> => {
+    if (firebaseConfigured) {
+      standaloneFirebaseMode = true;
+      return {
+        bootstrapped: true,
+        envPasscodeConfigured: false,
+        standaloneFirebase: true,
+      };
+    }
+
     try {
       const res = await fetch('./api/auth/status');
       const contentType = res.headers.get('content-type') || '';

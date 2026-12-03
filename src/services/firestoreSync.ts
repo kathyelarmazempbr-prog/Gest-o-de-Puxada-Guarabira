@@ -576,10 +576,12 @@ export async function mirrorImportBatchToFirestore(batch: ImportBatchLog): Promi
 
 export function subscribeFirestoreRealtimeSignal(
   user: UserAccount,
-  onSignal: () => void
+  onSignal: () => void,
+  onStatusChange?: (connected: boolean) => void
 ): () => void {
   const fbUser = auth.currentUser;
   if (!fbUser) {
+    onStatusChange?.(false);
     return () => undefined;
   }
 
@@ -599,9 +601,11 @@ export function subscribeFirestoreRealtimeSignal(
   const unsubTrips = onSnapshot(
     tripsQuery,
     () => {
+      onStatusChange?.(true);
       onSignal();
     },
     (error) => {
+      onStatusChange?.(false);
       if (user.authProvider === 'firebase') {
         handleFirestoreError(error, OperationType.LIST, 'trips');
       }
@@ -611,9 +615,11 @@ export function subscribeFirestoreRealtimeSignal(
   const unsubTimeOffs = onSnapshot(
     timeOffsQuery,
     () => {
+      onStatusChange?.(true);
       onSignal();
     },
     (error) => {
+      onStatusChange?.(false);
       if (user.authProvider === 'firebase') {
         handleFirestoreError(error, OperationType.LIST, 'timeOffs');
       }

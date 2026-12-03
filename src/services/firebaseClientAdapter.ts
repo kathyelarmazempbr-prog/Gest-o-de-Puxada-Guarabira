@@ -14,7 +14,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  getFirestore,
   query,
   serverTimestamp,
   setDoc,
@@ -22,13 +21,14 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { INITIAL_SETTINGS } from '../data/seed.ts';
 import {
   auth,
   db,
-  firestoreDbId,
   signInWithFirebaseEmail,
+  storage,
 } from '../lib/firebase.ts';
 import type {
   AuditLog,
@@ -144,11 +144,15 @@ function saveExtendedSettings(patch: Partial<PlatformSettings>): void {
   }
 }
 
-async function safeGetDocs(q: ReturnType<typeof collection> | ReturnType<typeof query>): Promise<Array<Record<string, unknown>>> {
+async function safeGetDocs(
+  q: ReturnType<typeof collection> | ReturnType<typeof query>,
+  label = 'collection'
+): Promise<Array<Record<string, unknown>>> {
   try {
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }));
-  } catch {
+  } catch (err) {
+    console.warn(`Firestore query (${label}) fallback:`, err instanceof Error ? err.message : err);
     return [];
   }
 }
@@ -616,18 +620,18 @@ export const firebaseAdapter = {
       rawUsers,
       settingsSnap,
     ] = await Promise.all([
-      safeGetDocs(factoriesQ),
-      safeGetDocs(driversQ),
-      safeGetDocs(vehiclesQ),
-      safeGetDocs(tripsQ),
-      safeGetDocs(timeOffsQ),
-      safeGetDocs(occurrencesQ),
-      safeGetDocs(mileageQ),
-      safeGetDocs(mealsQ),
-      safeGetDocs(goalsQ),
-      isDriver ? Promise.resolve([]) : safeGetDocs(importsQ),
-      isBootstrappedEmail ? safeGetDocs(collection(db, 'auditLogs')) : Promise.resolve([]),
-      isBootstrappedEmail ? safeGetDocs(collection(db, 'users')) : Promise.resolve([]),
+      safeGetDocs(factoriesQ, 'factories'),
+      safeGetDocs(driversQ, 'drivers'),
+      safeGetDocs(vehiclesQ, 'vehicles'),
+      safeGetDocs(tripsQ, 'trips'),
+      safeGetDocs(timeOffsQ, 'timeOffs'),
+      safeGetDocs(occurrencesQ, 'occurrences'),
+      safeGetDocs(mileageQ, 'mileageLogs'),
+      safeGetDocs(mealsQ, 'mealExpenses'),
+      safeGetDocs(goalsQ, 'goals'),
+      isDriver ? Promise.resolve([]) : safeGetDocs(importsQ, 'importBatches'),
+      isBootstrappedEmail ? safeGetDocs(collection(db, 'auditLogs'), 'auditLogs') : Promise.resolve([]),
+      isBootstrappedEmail ? safeGetDocs(collection(db, 'users'), 'users') : Promise.resolve([]),
       getDoc(doc(db, 'settings', 'global')).catch(() => null),
     ]);
 
@@ -996,7 +1000,11 @@ export const firebaseAdapter = {
       updatedAt: serverTimestamp(),
     };
     if (updated.notes !== undefined) patch.notes = updated.notes;
-    if (updated.avatarUrl !== undefined) patch.avatarUrl = updated.avatarUrl;
+    if (payload.avatarUrl === null) {
+      patch.avatarUrl = '';
+    } else if (updated.avatarUrl !== undefined) {
+      patch.avatarUrl = updated.avatarUrl;
+    }
     await updateDoc(doc(db, 'drivers', docId), patch);
     cachedStandaloneData = null;
     return updated;
@@ -1821,7 +1829,6 @@ export const firebaseAdapter = {
     const secName = `user-create-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const secApp = initializeApp(firebaseConfig, secName);
     const secAuth = getAuth(secApp);
-    const secDb = getFirestore(secApp, firestoreDbId);
 
     try {
       await setPersistence(secAuth, inMemoryPersistence);
@@ -1844,7 +1851,7 @@ export const firebaseAdapter = {
       if (payload.matricula) fsUser.driverCode = payload.matricula.trim().toUpperCase().slice(0, 40);
       if (payload.avatarUrl) fsUser.avatarUrl = payload.avatarUrl.slice(0, 700000);
 
-      await setDoc(doc(secDb, 'users', uid), fsUser);
+      await setDoc(doc(db, 'users', uid), fsUser);
 
       if (payload.role === 'ADMINISTRADOR') {
         await setDoc(doc(db, 'admins', uid), {
@@ -2489,15 +2496,22 @@ export const firebaseAdapter = {
     folder: 'agendamentos' | 'produtos' | 'refeicoes',
     filename?: string
   ): Promise<{ url: string; storagePath: string }> {
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(reader.result as string);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
+    const safeName = sanitizeId((filename || `anexo-${Date.now()}`).replace(/\.[^.]+$/, ''));
+    const ext =
+      file.type.includes('jpeg') || file.type.includes('jpg')
+        ? 'jpg'
+        : file.type.includes('webp')
+        ? 'webp'
+        : 'png';
+    const path = `uploads/${folder}/${safeName}-${Date.now()}.${ext}`;
+    const fileRef = storageRef(storage, path);
+    await uploadBytes(fileRef, file, {
+      contentType: file.type || 'image/jpeg',
     });
+    const url = await getDownloadURL(fileRef);
     return {
-      url: dataUrl.slice(0, 1000),
-      storagePath: `local/${folder}/${filename || Date.now()}`,
+      url,
+      storagePath: path,
     };
   },
 };

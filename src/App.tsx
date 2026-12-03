@@ -193,15 +193,19 @@ export default function App() {
       (connected) => setWsConnected(connected)
     );
 
-    const unsubFs = subscribeFirestoreRealtimeSignal(user, () => {
-      refreshData({ silent: true });
-    });
+    const unsubFs = subscribeFirestoreRealtimeSignal(
+      user,
+      () => {
+        refreshData({ silent: true });
+      },
+      standaloneFirebase ? (connected) => setWsConnected(connected) : undefined
+    );
 
     return () => {
       unsubWs();
       unsubFs();
     };
-  }, [user, refreshData]);
+  }, [user, standaloneFirebase, refreshData]);
 
   function handleLogout() {
     setAuthToken(null);
