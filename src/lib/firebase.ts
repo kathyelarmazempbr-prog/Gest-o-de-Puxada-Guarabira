@@ -27,7 +27,8 @@ import type { EntityStatus } from '../types.ts';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const dbId = firebaseConfig.projectId === 'gestao-de-puxada-55d7e' ? '(default)' : (firebaseConfig.firestoreDatabaseId || '(default)');
+export const db = getFirestore(app, dbId);
 export const storage = getStorage(app, firebaseConfig.storageBucket);
 export const googleProvider = new GoogleAuthProvider();
 
