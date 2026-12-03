@@ -23,7 +23,7 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { INITIAL_SETTINGS } from '../data/seed.ts';
+import { INITIAL_SETTINGS } from '../constants/defaultSettings.ts';
 import {
   auth,
   db,
